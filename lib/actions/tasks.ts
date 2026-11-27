@@ -141,6 +141,28 @@ export async function setEndDate(taskId: string, day: string): Promise<ActionRes
   return { ok: true, message: "End date saved" };
 }
 
+/**
+ * The Allocation cell (Responsibilities and Tasklist): the task's allocation relative to its siblings (main tasks:
+ * the project's main tasks; subtasks: the other subtasks of its task). null = automatic. Every current member of the
+ * project on any task, the project's managers too; a locked allocation only by those managers. set_task_allocation
+ * (migration 37) checks that again, keeps the allocations under one parent at 100% at most and the task triggers log
+ * the change. The Share-weighting that turns allocations into weights is unchanged.
+ */
+export async function setAllocation(taskId: string, pct: number | null): Promise<ActionResult> {
+  if (!/^[0-9a-f-]{36}$/i.test(taskId)) return { ok: false, message: "Not found" };
+  if (pct !== null && !(Number.isFinite(pct) && pct >= 0 && pct <= 100)) return { ok: false, message: "Allocation is 0 to 100%" };
+  if (pct !== null && Math.abs(Math.round(pct * 100) - pct * 100) > 1e-6) return { ok: false, message: "Allocation: two decimals at most" };
+  const supabase = await createClient();
+  const { error } = await supabase.rpc("set_task_allocation", { p_task: taskId, p_pct: pct });
+  if (error) {
+    // the database's own sentence for the rules an engineer meets here (locked, the 100% limit)
+    if (error.code === "42501" && /^(This allocation is locked|Only members of this project)/.test(error.message ?? "")) return { ok: false, message: error.message! };
+    return fail(error);
+  }
+  refresh();
+  return { ok: true, message: pct === null ? "Allocation: automatic" : `Allocation ${pct}%` };
+}
+
 export async function grantExtension(taskId: string, local: string, reason: string): Promise<ActionResult> {
   if (!local) return { ok: false, message: "Choose the new deadline" };
   const supabase = await createClient();

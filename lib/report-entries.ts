@@ -17,6 +17,20 @@ import { letterOf, taskLabel } from "@/lib/sheet";
 
 /** The task choice "Other work (no task)". */
 export const OTHER = "other";
+/**
+ * Typed instead of chosen (migration 37): NEW as the task — a new main task by name (`newTask`); NEW as the subtask —
+ * the new main task itself; NEW_SUB as the subtask — a new subtask by name (`newSub`) under the chosen or typed task.
+ * When the report is saved the database uses the live task with that name at that level, or creates it (assigned to
+ * the report's person), so a name never becomes a second task and the entry updates that one record.
+ */
+export const NEW = "new";
+export const NEW_SUB = "new-sub";
+/** The statuses an entry for a task typed in may set (a new task starts Not started; its owner moves it on). */
+export const NEW_TASK_STATUSES: TaskStatus[] = ["Not started", "Plan submitted", "In progress", "Blocked", "Completed"];
+/** The name key the database uses for "same name": lower case, trimmed, runs of spaces as one. */
+export const nameKey = (s: string) => s.trim().replace(/\s+/g, " ").toLowerCase();
+/** The entry names a task or subtask by text (it is created or found when the report is saved). */
+export const isTyped = (e: Pick<EntryDraft, "taskId">) => e.taskId === NEW || e.taskId === NEW_SUB;
 
 /** One entry of the form while it is being written. Numbers are kept as typed. */
 export type EntryDraft = {
@@ -31,6 +45,9 @@ export type EntryDraft = {
   work: string;
   issues: string;
   next: string;
+  /** the name of a new main task (topId NEW) and of a new subtask (taskId NEW_SUB) */
+  newTask?: string;
+  newSub?: string;
   /**
    * shown but not sent: "done" — the task is Completed (its entry stays as saved); "unavailable" — the task is no
    * longer assigned to this person (reassigned or archived), so the report keeps the saved entry untouched
@@ -110,7 +127,14 @@ export function entriesFromSaved(saved: SavedReport | null, options: StepOption[
   return out.length ? out : [blankEntry()];
 }
 
-export type EntryErrors = Partial<Record<"task" | "subtask" | "hours" | "status" | "progress" | "work" | "issues" | "next", string>>;
+export type EntryErrors = Partial<Record<"task" | "subtask" | "newTask" | "newSub" | "hours" | "status" | "progress" | "work" | "issues" | "next", string>>;
+
+/** The key that makes two typed entries the same task: the typed (or chosen) main task, then the subtask name. */
+function typedKey(e: EntryDraft): string | null {
+  if (!isTyped(e)) return null;
+  const top = e.topId === NEW ? `new:${nameKey(e.newTask ?? "")}` : `id:${e.topId}`;
+  return e.taskId === NEW_SUB ? `${top}/${nameKey(e.newSub ?? "")}` : top;
+}
 
 /** What is wrong with the entries, per entry key (only entries that are sent are checked), plus one form-level message. */
 export function validateEntries(entries: EntryDraft[], options: StepOption[]): { ok: boolean; errors: Record<string, EntryErrors>; form: string | null } {
@@ -119,12 +143,30 @@ export function validateEntries(entries: EntryDraft[], options: StepOption[]): {
   let form: string | null = null;
   entries.forEach((e, n) => {
     const err: EntryErrors = {};
-    const first = seen.get(e.taskId);
+    const same = typedKey(e) ?? e.taskId;
+    const first = seen.get(same);
     if (e.taskId && first != null) err.subtask = e.taskId === OTHER ? `"Other work" is already entry ${first + 1}` : `Already in entry ${first + 1}: choose another task or subtask`;
-    else if (e.taskId) seen.set(e.taskId, n);
+    else if (e.taskId) seen.set(same, n);
     if (e.locked) { if (Object.keys(err).length) errors[e.key] = err; return; }
     if (!e.topId) err.task = "Choose the task";
     else if (!e.taskId) err.subtask = "Choose the subtask";
+    if (e.topId === NEW) {
+      const t = (e.newTask ?? "").trim();
+      if (!t) err.newTask = "Type the name of the task";
+      else if (t.length > 300) err.newTask = "300 characters at most";
+    }
+    if (e.taskId === NEW_SUB) {
+      const t = (e.newSub ?? "").trim();
+      if (!t) err.newSub = "Type the name of the subtask";
+      else if (t.length > 300) err.newSub = "300 characters at most";
+    }
+    if (isTyped(e)) {
+      if (!e.status) err.status = "Choose the status";
+      if (e.status !== "Completed") {
+        const p = e.progress.trim() === "" ? NaN : Number(e.progress);
+        if (!Number.isFinite(p) || p < 0 || p > 100) err.progress = "0 to 100";
+      }
+    }
     const h = parseHours(e.hours);
     if (!h.ok) err.hours = h.message;
     else if (h.value == null) err.hours = "Enter the hours";
@@ -155,10 +197,25 @@ export function entriesTotalHours(entries: EntryDraft[]): number | null {
 
 const clip = (s: string, max: number) => (s.length > max ? `${s.slice(0, max - 1)}…` : s);
 
+/** A task or subtask named by text (save_daily_report finds it, or creates it for the report's person). */
+export type NewTaskRef = { parent_id?: string; parent_title?: string; subtask_title?: string };
 export type EntryItemInput = {
-  task_id: string; status_after: TaskStatus; progress_after: number | null; work_hours: number | null;
+  task_id?: string; new?: NewTaskRef; status_after: TaskStatus; progress_after: number | null; work_hours: number | null;
   work_text: string; issues: string | null; next_task_text: string | null;
 };
+
+/** The task or subtask a typed entry names, as save_daily_report takes it. */
+export function newTaskRef(e: EntryDraft): NewTaskRef | null {
+  if (!isTyped(e)) return null;
+  const top: NewTaskRef = e.topId === NEW ? { parent_title: (e.newTask ?? "").trim() } : { parent_id: e.topId };
+  return e.taskId === NEW_SUB ? { ...top, subtask_title: (e.newSub ?? "").trim() } : top;
+}
+
+/** How a typed entry is named on screen and in the report's text: "New task / New subtask". */
+export function typedLabel(e: EntryDraft, topLabel?: string): string {
+  const top = e.topId === NEW ? (e.newTask ?? "").trim() || "New task" : topLabel ?? "Task";
+  return e.taskId === NEW_SUB ? `${top} / ${(e.newSub ?? "").trim() || "New subtask"}` : top;
+}
 export type EntrySubmission = {
   update_text: string; issues: string | null; next_task_text: string | null; work_hours: number | null;
   items: EntryItemInput[]; remove_task_ids: string[];
@@ -168,11 +225,22 @@ export type EntrySubmission = {
  * The save_daily_report payload for valid entries. `savedTaskIds`: the task entries the report has now; one the
  * user removed from the form is named for removal (and only then). Locked entries are neither sent nor removed.
  */
-export function buildSubmission(entries: EntryDraft[], options: StepOption[], savedTaskIds: string[]): EntrySubmission {
+export function buildSubmission(entries: EntryDraft[], options: StepOption[], savedTaskIds: string[], topLabels: Record<string, string> = {}): EntrySubmission {
   const hoursOf = (e: EntryDraft) => { const h = parseHours(e.hours); return h.ok ? h.value : null; };
-  const labelOf = (e: EntryDraft) => e.lockedLabel ?? (e.taskId === OTHER ? "Other work" : (() => { const o = options.find((x) => x.id === e.taskId); return o ? optionLabel(o) : "Task"; })());
+  const labelOf = (e: EntryDraft) => e.lockedLabel ?? (e.taskId === OTHER ? "Other work" : isTyped(e) ? typedLabel(e, topLabels[e.topId])
+    : (() => { const o = options.find((x) => x.id === e.taskId); return o ? optionLabel(o) : "Task"; })());
   const items: EntryItemInput[] = [];
   for (const e of entries) {
+    const ref = e.locked ? null : newTaskRef(e);
+    if (ref) {
+      const status = (NEW_TASK_STATUSES.includes(e.status as TaskStatus) ? e.status : "In progress") as TaskStatus;
+      items.push({
+        new: ref, status_after: status,
+        progress_after: status === "Completed" ? 100 : Math.max(0, Math.min(100, Number(e.progress))),
+        work_hours: hoursOf(e), work_text: e.work.trim(), issues: e.issues.trim() || null, next_task_text: e.next.trim() || null,
+      });
+      continue;
+    }
     const o = options.find((x) => x.id === e.taskId);
     if (e.locked || e.taskId === OTHER || !o || o.done) continue;
     const status = (o.choices.includes(e.status as TaskStatus) ? e.status : o.status) as TaskStatus;

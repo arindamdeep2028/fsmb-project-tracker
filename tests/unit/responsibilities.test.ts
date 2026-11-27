@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { cellCaps, reportStatuses, taskCaps } from "@/lib/auth/capabilities";
 import type { Session } from "@/lib/auth/session";
 import { PRIORITIES, priorityChoices } from "@/lib/labels";
-import { PRIORITY_TONE, dhakaDateOf, sheetDay } from "@/lib/sheet";
+import { PRIORITY_TONE, allocationText, dhakaDateOf, sheetDay } from "@/lib/sheet";
 import { priority, taskPatch, tasklistRowPatch, tasklistTaskPatch } from "@/lib/validation";
 import { caretLines, caretToStart, cellKeyAction, editableField, isCtrlEnter, toCellStart, type KeyLike } from "@/lib/sheet-keys";
 import { reportItemChange, stepChoices, taskSteps, type StepOption } from "@/lib/report-items";
@@ -183,18 +183,32 @@ describe("daily update steps: task → subtask", () => {
   });
 });
 
-describe("Tasklist deadline column", () => {
+describe("Tasklist Deadline and Allocation columns", () => {
   const t = (id: string, code: string, over: Partial<TasklistTask> = {}): TasklistTask => ({
     id, code, title: id, parent_id: null, status: "In progress", priority: "Normal", assigned_to: "u", assignee_name: "U",
-    created_by: "u", contribution_locked: false, is_leaf: true, children: [], due: null, ...over,
+    created_by: "u", contribution_locked: false, is_leaf: true, children: [], contribution_pct: null, share: null, ...over,
   });
-  it("a phase heading carries its task's deadline", () => {
-    const phase = t("p", "P01-T01", { due: "2026-12-03T12:00:00Z", is_leaf: false, children: [t("c", "P01-T01a", { parent_id: "p", due: "2026-12-01T12:00:00Z" })] });
-    const rows = tasklistRows([phase]);
-    expect(rows[0]).toMatchObject({ kind: "phase", due: "2026-12-03T12:00:00Z" });
-    expect(rows[1]).toMatchObject({ kind: "task" });
+  it("a main task and each of its subtasks carry their own allocation (share among their siblings)", () => {
+    const main = t("p", "P01-T01", { contribution_pct: 40, share: 0.4, is_leaf: false, children: [t("c", "P01-T01a", { parent_id: "p", contribution_pct: 50, share: 0.5 })] });
+    const rows = tasklistRows([main]);
+    expect(rows[0]).toMatchObject({ kind: "task", level: 0, task: { share: 0.4 } });
+    expect(rows[1]).toMatchObject({ kind: "task", level: 1, task: { share: 0.5 } });
   });
-  it("dates show in Dhaka time in one format, the same as Responsibilities' End Date", () => {
+  it("each task and subtask row carries its own stored deadline (the same value as Responsibilities)", () => {
+    const main = t("p", "P01-T01", { due: "2026-12-02T12:00:00Z", is_leaf: false, children: [t("c", "P01-T01a", { parent_id: "p", due: "2026-12-05T12:00:00Z" })] });
+    const rows = tasklistRows([main]);
+    expect(rows[0]).toMatchObject({ kind: "task", task: { due: "2026-12-02T12:00:00Z" } });
+    expect(rows[1]).toMatchObject({ kind: "task", task: { due: "2026-12-05T12:00:00Z" } });
+    expect(sheetDay(rows[1].kind === "task" ? rows[1].task.due : null)).toBe("12/5/2026");
+  });
+  it("shows an allocation the same way in Responsibilities and the Tasklist", () => {
+    expect(allocationText(0.4)).toBe("40%");
+    expect(allocationText(0.125)).toBe("12.5%");
+    expect(allocationText(1 / 3)).toBe("33.33%");
+    expect(allocationText(0)).toBe("0%");
+    expect(allocationText(null)).toBe("—");
+  });
+  it("dates show in Dhaka time in one format (task pages and exports)", () => {
     // 20:00 UTC on 2 Dec is 02:00 on 3 Dec in Dhaka
     expect(sheetDay("2026-12-02T20:00:00Z")).toBe("12/3/2026");
     expect(dhakaDateOf("2026-12-02T20:00:00Z")).toBe("2026-12-03");

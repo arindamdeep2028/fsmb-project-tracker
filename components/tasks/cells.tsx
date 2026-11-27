@@ -2,7 +2,9 @@
 import { useEffect, useRef, useState } from "react";
 import { AlertCircle, AlertTriangle, Check, Flag, Loader2 } from "lucide-react";
 import { caretLines, caretToStart, cellInColumn, cellKeyAction, editableField, isCtrlEnter, toCellStart } from "@/lib/sheet-keys";
-import { PRIORITY_TONE } from "@/lib/sheet";
+import { PRIORITY_TONE, allocationText } from "@/lib/sheet";
+
+export { allocationText };
 import { priorityChoices } from "@/lib/labels";
 import type { Enums } from "@/types/database";
 import { cn } from "@/lib/utils";
@@ -127,6 +129,66 @@ export function DateCell({ value, label, col, onSave, testId, overdue }: {
         }}
         className={cn("h-8 w-full rounded border bg-transparent px-1 text-center text-[13px] font-medium hover:border-line focus:border-steel focus:bg-[#fffdf3] focus:outline-none focus:ring-2 focus:ring-[#e9c46a]/50",
           state === "error" ? "border-[#b3261e] bg-[#fbeceb]" : "border-transparent", overdue && "text-signal-red")} />
+      <SaveMark state={state} message={message} />
+    </div>
+  );
+}
+
+/**
+ * Allocation of a task (relative to the other main tasks of the project) or of a subtask (relative to the other
+ * subtasks of its task): `share` is the calculated share (0–1, task_rollup.sibling_share), `value` the allocation
+ * set on it (contribution_pct; null = automatic, it shares what the others leave). Editable: type a number and
+ * press Enter or leave the cell; empty = automatic; Esc puts the saved value back. Read-only: the share only.
+ */
+export function AllocationCell({ value, share, label, editable, onSave, small, locked, col = "allocation" }: {
+  value: number | null; share: number | null; label: string; editable: boolean;
+  onSave: (v: number | null) => Promise<{ ok: boolean; message?: string }>; small?: boolean; locked?: boolean; col?: string;
+}) {
+  const shown = value == null ? "" : String(Number(value));
+  const [draft, setDraft] = useState(shown);
+  const [focused, setFocused] = useState(false);
+  const { state, message, run, clear } = useCellSave();
+  const bad = state === "error";
+  useEffect(() => { if (!focused && !bad) setDraft(shown); }, [shown, focused, bad]);
+  const share_ = allocationText(share);
+  // what the set value counts for, when it differs from it (automatic, or siblings that do not add up to 100%)
+  const counts = value == null ? (share == null ? "automatic" : `auto · ${share_}`)
+    : share != null && Math.abs(share * 100 - Number(value)) > 0.005 ? `counts ${share_}` : null;
+
+  if (!editable) {
+    return (
+      <span data-testid="allocation" data-col={col} className={cn("inline-flex flex-col items-center leading-tight", small ? "text-xs" : "text-[13px] font-medium")}
+        title={locked ? "Locked by the project manager" : value == null ? "Automatic: shares what the others leave" : undefined}>
+        {share_}
+        {locked ? <span className="text-[10px] font-normal text-ink-faint">locked</span> : null}
+      </span>
+    );
+  }
+  async function commit() {
+    const t = draft.trim();
+    if (t === shown) { if (bad) clear(); return; }
+    const n = t === "" ? null : Number(t);
+    if (n !== null && (!Number.isFinite(n) || n < 0 || n > 100)) { await run(async () => ({ ok: false, message: "Allocation is 0 to 100%" })); return; }
+    await run(() => onSave(n === null ? null : Math.round(n * 100) / 100));
+  }
+  return (
+    <div className="relative inline-flex flex-col items-center">
+      <label className="flex items-center gap-0.5">
+        <span className="sr-only">Allocation of {label}</span>
+        <input type="number" inputMode="decimal" min={0} max={100} step="any" value={draft} placeholder="auto" data-col={col} data-testid="allocation-input"
+          aria-invalid={bad || undefined} title={message}
+          onFocus={() => setFocused(true)}
+          onBlur={() => { setFocused(false); void commit(); }}
+          onChange={(e) => { setDraft(e.target.value); if (bad) clear(); }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.ctrlKey && !e.metaKey) { e.preventDefault(); e.currentTarget.blur(); }
+            if (e.key === "Escape") { e.preventDefault(); setDraft(shown); clear(); requestAnimationFrame(() => (e.target as HTMLInputElement).blur()); }
+          }}
+          className={cn("rounded border bg-panel px-1 text-right placeholder:italic placeholder:text-ink-faint focus:border-steel focus:bg-[#fffdf3] focus:outline-none focus:ring-2 focus:ring-[#e9c46a]/50",
+            small ? "h-6 w-14 text-xs" : "h-8 w-16 text-[13px]", bad ? "border-[#b3261e] bg-[#fbeceb]" : "border-line")} />
+        <span className={small ? "text-xs" : "text-[13px]"}>%</span>
+      </label>
+      {counts ? <span data-testid="allocation-share" className="text-[10px] leading-tight text-ink-faint">{counts}</span> : null}
       <SaveMark state={state} message={message} />
     </div>
   );

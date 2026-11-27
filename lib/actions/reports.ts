@@ -12,12 +12,17 @@ import type { Json } from "@/types/database";
 
 const refresh = () => revalidatePath("/", "layout");
 
+/** A saved entry's task, so a page can match an entry typed by name to the task the database found or created. */
+export type SavedEntryTask = { task_id: string; title: string; parent_id: string | null };
+
 /**
  * One report per user, project and day; items update the listed tasks as the author (save_daily_report).
+ * An item may name its task or subtask by text instead (migration 37): the database uses the live task with that
+ * name at that level of the project, or creates it for the report's person, so a name never becomes a duplicate.
  * Task entries the report already has stay unless they are named in remove_task_ids. The project is checked
  * here against the caller's live memberships, and again by RLS and the report trigger.
  */
-export async function saveReport(input: ReportInput): Promise<ActionResult<{ id: string }>> {
+export async function saveReport(input: ReportInput): Promise<ActionResult<{ id: string; tasks?: SavedEntryTask[] }>> {
   const p = reportInput.safeParse(input);
   if (!p.success) return { ok: false, message: firstIssue(p.error) };
   const v = p.data;
@@ -46,7 +51,7 @@ export async function saveReport(input: ReportInput): Promise<ActionResult<{ id:
     // hours not tied to a task; absent = keep the saved value
     ...(v.work_hours !== undefined ? { work_hours: v.work_hours } : {}),
     items: v.items.map((i) => ({
-      task_id: i.task_id, progress_after: i.progress_after ?? null, status_after: i.status_after ?? null, note: i.note || null, work_hours: i.work_hours ?? null,
+      ...(i.task_id ? { task_id: i.task_id } : { new: i.new }), progress_after: i.progress_after ?? null, status_after: i.status_after ?? null, note: i.note || null, work_hours: i.work_hours ?? null,
       // an entry of the multi-entry form (migration 35); without work_text the entry keeps the texts it has
       ...(i.work_text ? { work_text: i.work_text, issues: i.issues || null, next_task_text: i.next_task_text || null } : {}),
     })),
@@ -54,8 +59,14 @@ export async function saveReport(input: ReportInput): Promise<ActionResult<{ id:
   };
   const { data, error } = await supabase.rpc("save_daily_report", { p: payload as unknown as Json });
   if (error) return fail(error);
+  // the tasks of the saved entries (a typed entry's task was found or created just now)
+  const typed = v.items.some((i) => i.new);
+  const tasks = typed
+    ? ((await supabase.from("daily_report_items").select("task_id, task_title, parent_task_id").eq("report_id", data)).data ?? [])
+      .map((i) => ({ task_id: i.task_id, title: i.task_title, parent_id: i.parent_task_id }))
+    : undefined;
   refresh();
-  return { ok: true, message: "Report saved", data: { id: data } };
+  return { ok: true, message: "Report saved", data: { id: data, tasks } };
 }
 
 /**

@@ -5,10 +5,10 @@ import { CalendarCheck, CircleAlert, Clock, Copy, FileText, ListChecks, Papercli
 import { saveReport } from "@/lib/actions/reports";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/toast";
-import { stepChoices, taskSteps, type StepOption } from "@/lib/report-items";
+import { stepChoices, taskSteps, type StepOption, type StepTask } from "@/lib/report-items";
 import {
-  OTHER, blankEntry, buildSubmission, entriesFromSaved, entriesTotalHours, newKey, optionLabel, validateEntries,
-  type EntryDraft, type EntryErrors, type SavedReport,
+  NEW, NEW_SUB, NEW_TASK_STATUSES, OTHER, blankEntry, buildSubmission, entriesFromSaved, entriesTotalHours, isTyped, nameKey, newKey, optionLabel,
+  typedLabel, validateEntries, type EntryDraft, type EntryErrors, type SavedReport,
 } from "@/lib/report-entries";
 import { formatHours } from "@/lib/hours";
 import { sheetDate } from "@/lib/sheet";
@@ -28,7 +28,10 @@ type Props = {
   date: string; today: string; dateChoice: { min: string; max: string; fixed: boolean };
   /** whose report: the viewer, or (Admin) another current member */
   userId: string; viewerId: string; isAdmin: boolean; people: { id: string; name: string }[];
-  tasks: StepOption[]; saved: SavedReport | null;
+  tasks: StepOption[];
+  /** every open main task of the project (not only the person's own): a new subtask can be typed under any of them */
+  mainTasks?: { id: string; label: string; progress: number | null }[];
+  saved: SavedReport | null;
   /** files the report already has, by task row (null: the whole report) */
   savedFiles: { taskId: string | null; size: number }[];
   maxFiles: number;
@@ -40,6 +43,10 @@ type Props = {
  * and files; all are saved together as one report. Status and completion are applied to each entry's own task,
  * so one entry never changes another task's progress. Files are uploaded once the report is saved, each to its
  * entry's task row. "Save as draft" keeps the entries (not the files) on this device only.
+ *
+ * A task or subtask that is not in the dropdowns can be typed in ("+ Type a new task…", "+ Type a new subtask…",
+ * migration 37): on save the database uses the live task with that name at that level, or creates it for the
+ * report's person, so it is a real task in Responsibilities and the Tasklist and the entry updates that one record.
  */
 export function DailyEntriesForm(p: Props) {
   const router = useRouter();
@@ -52,7 +59,15 @@ export function DailyEntriesForm(p: Props) {
   const [saving, setSaving] = useState(false);
   const [draftFound, setDraftFound] = useState<{ savedAt: string; entries: EntryDraft[] } | null>(null);
   const baseline = useRef(JSON.stringify(initial.map(({ key: _k, ...rest }) => rest)));
-  const groups = useMemo(() => taskSteps(p.tasks), [p.tasks]);
+  // my tasks and subtasks by main task, then the project's other open main tasks (a new subtask may go under them)
+  const groups = useMemo(() => {
+    const mine = taskSteps(p.tasks);
+    const extra: StepTask[] = (p.mainTasks ?? []).filter((m) => !mine.some((g) => g.id === m.id))
+      .map((m) => ({ id: m.id, label: m.label, progress: m.progress, own: null, subtasks: [] }));
+    return [...mine, ...extra];
+  }, [p.tasks, p.mainTasks]);
+  const mineCount = useMemo(() => taskSteps(p.tasks).length, [p.tasks]);
+  const topLabels = useMemo(() => Object.fromEntries(groups.map((g) => [g.id, g.label])), [groups]);
   const savedTaskIds = useMemo(() => (p.saved?.items ?? []).map((i) => i.task_id), [p.saved]);
   const draftKey = `fsmb:daily-entries:${p.viewerId}:${p.userId}:${p.projectId}:${p.date}`;
   const allFiles = Object.values(files).flat();
@@ -82,14 +97,20 @@ export function DailyEntriesForm(p: Props) {
     setErrors((er) => (er[key] ? { ...er, [key]: {} } : er));
   };
 
+  // a task or subtask typed in starts In progress at 0% (its owner moves it on in this entry)
+  const typedStart = { status: "In progress", progress: "0" };
   function pickTop(e: EntryDraft, topId: string) {
     if (topId === OTHER) { update(e.key, { topId, taskId: OTHER, status: "", progress: "" }); return; }
+    if (topId === NEW) { update(e.key, { topId, taskId: NEW, ...typedStart }); return; }
     const choices = stepChoices(groups.find((g) => g.id === topId));
+    // a main task with nothing of mine under it: the entry is a new subtask of it
+    if (!choices.length) { update(e.key, { topId, taskId: NEW_SUB, ...typedStart }); return; }
     // one choice only (a task without subtasks of mine): it is the entry's task straight away
     const only = choices.length === 1 ? choices[0].option : null;
     update(e.key, { topId, taskId: only?.id ?? "", status: only?.status ?? "", progress: only ? String(only.progress_pct ?? 0) : "" });
   }
   function pickTask(e: EntryDraft, taskId: string) {
+    if (taskId === NEW || taskId === NEW_SUB) { update(e.key, { taskId, ...typedStart }); return; }
     const o = p.tasks.find((x) => x.id === taskId);
     update(e.key, { taskId, status: o?.status ?? "", progress: o ? String(o.done ? 100 : o.progress_pct ?? 0) : "" });
   }
@@ -150,7 +171,8 @@ export function DailyEntriesForm(p: Props) {
     // a restored entry keeps its texts; a task that is no longer offered is cleared so it is chosen again
     setEntries(draftFound.entries.map((e) => ({
       ...e, key: newKey(),
-      ...(e.locked || e.taskId === OTHER || p.tasks.some((t) => t.id === e.taskId) ? {} : { topId: groups.some((g) => g.id === e.topId) ? e.topId : "", taskId: "" }),
+      ...(e.locked || e.taskId === OTHER || p.tasks.some((t) => t.id === e.taskId) || (isTyped(e) && (e.topId === NEW || groups.some((g) => g.id === e.topId)))
+        ? {} : { topId: groups.some((g) => g.id === e.topId) ? e.topId : "", taskId: "" }),
     })));
     setDraftFound(null);
   }
@@ -164,7 +186,7 @@ export function DailyEntriesForm(p: Props) {
       toast({ ok: false, message: v.form ?? "Some entries need attention (marked in red)." });
       return;
     }
-    const sub = buildSubmission(entries, p.tasks, savedTaskIds);
+    const sub = buildSubmission(entries, p.tasks, savedTaskIds, topLabels);
     setSaving(true);
     const r = await reach(() => saveReport({
       project_id: p.projectId,
@@ -175,12 +197,21 @@ export function DailyEntriesForm(p: Props) {
     }));
     if (!r.ok || !r.data) { setSaving(false); setFormError(r.message ?? "The report couldn't be saved."); return; }
     toast({ ok: true, message: p.saved ? "Daily report saved" : "Daily report submitted" });
-    // each entry's files go to its own task row (an "Other work" entry: the whole report); the report page uploads them
+    // each entry's files go to its own task row (an "Other work" entry: the whole report); the report page uploads them.
+    // A typed entry's task is the one the database found or created for that name.
+    const saved = r.data.tasks ?? [];
+    const typedTask = (e: EntryDraft) => {
+      const sub = e.taskId === NEW_SUB;
+      const want = nameKey(sub ? e.newSub ?? "" : e.newTask ?? "");
+      return saved.find((t) => nameKey(t.title) === want && (sub ? (e.topId === NEW ? t.parent_id !== null : t.parent_id === e.topId) : t.parent_id === null))?.task_id ?? null;
+    };
     for (const e of entries) {
       const fs = files[e.key] ?? [];
-      const task = e.taskId && e.taskId !== OTHER ? e.taskId : null;
+      if (!fs.length) continue;
+      const task = isTyped(e) ? typedTask(e) : e.taskId && e.taskId !== OTHER ? e.taskId : null;
       const o = p.tasks.find((x) => x.id === task);
-      carryToReport(r.data.id, fs.map((f) => ({ ...f, taskId: task, taskLabel: task ? e.lockedLabel ?? (o ? optionLabel(o) : undefined) : undefined })));
+      const label = isTyped(e) ? typedLabel(e, topLabels[e.topId]) : e.lockedLabel ?? (o ? optionLabel(o) : undefined);
+      carryToReport(r.data.id, fs.map((f) => ({ ...f, taskId: task, taskLabel: task ? label : undefined })));
     }
     try { window.localStorage.removeItem(draftKey); } catch { /* nothing kept */ }
     setFiles({});
@@ -255,12 +286,14 @@ export function DailyEntriesForm(p: Props) {
             const choices = stepChoices(group);
             const o = p.tasks.find((x) => x.id === e.taskId);
             const isOther = e.taskId === OTHER;
+            const typed = isTyped(e);
             const off = Boolean(e.locked) || saving;
             const mine = files[e.key] ?? [];
-            const kept = p.savedFiles.filter((f) => f.taskId === (isOther ? null : e.taskId) && (isOther || e.taskId)).length;
-            const title = e.lockedLabel ?? (isOther ? "Other work (no task)" : o ? optionLabel(o) : group?.label ?? "");
+            const kept = typed ? 0 : p.savedFiles.filter((f) => f.taskId === (isOther ? null : e.taskId) && (isOther || e.taskId)).length;
+            const title = e.lockedLabel ?? (isOther ? "Other work (no task)" : typed ? `New: ${typedLabel(e, group?.label)}` : o ? optionLabel(o) : group?.label ?? "");
             const status = o?.done ? "Completed" : e.status;
-            const leafOpen = Boolean(o && o.is_leaf && !o.done);
+            const leafOpen = typed || Boolean(o && o.is_leaf && !o.done);
+            const statuses = typed ? NEW_TASK_STATUSES : o ? [o.status, ...o.choices.filter((s) => s !== o.status)] : [];
             return (
               <li key={e.key} id={`entry-${e.key}`} data-testid="entry-card" onPaste={(ev) => {
                 if (off) return;
@@ -295,18 +328,28 @@ export function DailyEntriesForm(p: Props) {
                       <select aria-label={`Task of entry ${n + 1}`} data-testid="entry-task" className={cn(field, bad(err.task))} value={e.locked === "unavailable" ? "locked" : e.topId} disabled={off}
                         onChange={(ev) => pickTop(e, ev.target.value)}>
                         {e.locked === "unavailable" ? <option value="locked">{e.lockedLabel}</option> : null}
-                        <option value="">{groups.length ? "Choose the task" : "No task assigned yet"}</option>
-                        {groups.map((g) => <option key={g.id} value={g.id}>{g.label}</option>)}
+                        <option value="">{groups.length ? "Choose the task" : "No task yet: type a new one"}</option>
+                        {mineCount ? <optgroup label="My tasks">{groups.slice(0, mineCount).map((g) => <option key={g.id} value={g.id}>{g.label}</option>)}</optgroup> : null}
+                        {groups.length > mineCount ? <optgroup label="Other tasks of this project (add my subtask)">{groups.slice(mineCount).map((g) => <option key={g.id} value={g.id}>{g.label}</option>)}</optgroup> : null}
+                        <option value={NEW}>+ Type a new task…</option>
                         {otherUsed(e) && !isOther ? null : <option value={OTHER}>Other work (no task)</option>}
                       </select>
                       <Err msg={err.task} />
+                      {e.topId === NEW && !e.locked ? (
+                        <>
+                          <input type="text" aria-label={`New task name, entry ${n + 1}`} data-testid="entry-new-task" maxLength={300} placeholder="Name of the new task"
+                            className={cn(field, "mt-1", bad(err.newTask))} value={e.newTask ?? ""} disabled={off} onChange={(ev) => update(e.key, { newTask: ev.target.value })} />
+                          <Err msg={err.newTask} />
+                        </>
+                      ) : null}
                       {group && !e.locked ? <span className="mt-0.5 block text-[11px] text-ink-soft">Task progress now {pct(group.progress)}{group.subtasks.length || (group.own && !group.own.is_leaf) ? " (weighted from subtasks)" : ""}</span> : null}
                     </label>
                     <label className="block">
                       <span className={label}>Subtask</span>
                       <select aria-label={`Subtask of entry ${n + 1}`} data-testid="entry-subtask" className={cn(field, bad(err.subtask))} value={isOther || e.locked === "unavailable" ? "" : e.taskId}
-                        disabled={off || !group || isOther} onChange={(ev) => pickTask(e, ev.target.value)}>
-                        <option value="">{isOther ? "—" : !group ? "Choose the task first" : "Choose the subtask"}</option>
+                        disabled={off || (!group && e.topId !== NEW) || isOther} onChange={(ev) => pickTask(e, ev.target.value)}>
+                        <option value="">{isOther ? "—" : !group && e.topId !== NEW ? "Choose the task first" : "Choose the subtask"}</option>
+                        {e.topId === NEW ? <option value={NEW}>No subtask: the new task itself</option> : null}
                         {choices.map((c) => {
                           const taken = usedBy(e, c.option.id);
                           return (
@@ -315,8 +358,17 @@ export function DailyEntriesForm(p: Props) {
                             </option>
                           );
                         })}
+                        {group || e.topId === NEW ? <option value={NEW_SUB}>+ Type a new subtask…</option> : null}
                       </select>
                       <Err msg={err.subtask} />
+                      {e.taskId === NEW_SUB && !e.locked ? (
+                        <>
+                          <input type="text" aria-label={`New subtask name, entry ${n + 1}`} data-testid="entry-new-subtask" maxLength={300} placeholder="Name of the new subtask"
+                            className={cn(field, "mt-1", bad(err.newSub))} value={e.newSub ?? ""} disabled={off} onChange={(ev) => update(e.key, { newSub: ev.target.value })} />
+                          <Err msg={err.newSub} />
+                        </>
+                      ) : null}
+                      {typed && !e.locked ? <span className="mt-0.5 block text-[11px] text-ink-soft" data-testid="entry-typed-hint">Saved as a task in Responsibilities and the Tasklist (an existing one with this name is used, not copied)</span> : null}
                     </label>
                     <label className="block">
                       <span className={label}>Working Hours{star}</span>
@@ -328,13 +380,13 @@ export function DailyEntriesForm(p: Props) {
                       <Err msg={err.hours} />
                     </label>
                     <label className="block">
-                      <span className={label}>Status{o && !o.done ? star : null}</span>
+                      <span className={label}>Status{(o && !o.done) || typed ? star : null}</span>
                       <span className="relative block">
                         {status ? <span aria-hidden className="pointer-events-none absolute left-2.5 top-1/2 h-2.5 w-2.5 -translate-y-1/2 rounded-full" style={{ background: STATUS_DOT[status] ?? "#a3adb8" }} /> : null}
                         <select aria-label={`Status of entry ${n + 1}`} data-testid="entry-status" className={cn(field, status && "pl-7", bad(err.status))} value={status}
-                          disabled={off || !o || o.done} onChange={(ev) => update(e.key, { status: ev.target.value, ...(ev.target.value === "Completed" && o?.is_leaf ? { progress: "100" } : {}) })}>
-                          {!o ? <option value="">{isOther ? "—" : "Choose the task"}</option> : null}
-                          {o ? [o.status, ...o.choices.filter((s) => s !== o.status)].map((s) => <option key={s} value={s}>{s}</option>) : null}
+                          disabled={off || ((!o || o.done) && !typed)} onChange={(ev) => update(e.key, { status: ev.target.value, ...(ev.target.value === "Completed" && (o?.is_leaf || typed) ? { progress: "100" } : {}) })}>
+                          {!o && !typed ? <option value="">{isOther ? "—" : "Choose the task"}</option> : null}
+                          {statuses.map((s) => <option key={s} value={s}>{s}</option>)}
                         </select>
                       </span>
                       <Err msg={err.status} />

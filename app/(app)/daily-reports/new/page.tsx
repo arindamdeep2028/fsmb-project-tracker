@@ -73,6 +73,8 @@ export default async function NewReportPage({ searchParams }: { searchParams: Pr
       ? { id: t.parent.id, label: taskLabel(t.parent.code, t.parent.title), progress: t.parent.calculated_progress }
       : { id: t.id, label: taskLabel(t.code, t.title), progress: t.calculated_progress },
   }));
+  // every open main task of the project: a new subtask can be typed under any of them (migration 37)
+  const mainTasks = d.mainTasks.map((m) => ({ id: m.id, label: taskLabel(m.code, m.title), progress: m.calculated_progress }));
   const existing = d.existing;
   const saved: SavedReport | null = existing ? {
     update_text: existing.update_text, issues: existing.issues, next_task_text: existing.next_task_text, work_hours: existing.work_hours,
@@ -105,7 +107,7 @@ export default async function NewReportPage({ searchParams }: { searchParams: Pr
             projectId={project.id} projects={first.projects.map((x) => ({ id: x.id, code: x.code, name: x.name }))}
             date={date} today={today} dateChoice={dateChoice}
             userId={userId} viewerId={s.userId} isAdmin={s.isAdmin} people={members}
-            tasks={tasks} saved={saved}
+            tasks={tasks} mainTasks={mainTasks} saved={saved}
             savedFiles={(existing?.daily_report_attachments ?? []).map((a) => ({ taskId: a.task_id, size: a.size_bytes }))}
             maxFiles={settings?.attachment_max_files ?? 10} />
         )}

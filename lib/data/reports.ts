@@ -85,13 +85,17 @@ export async function getReportFormData(userId: string, projectId?: string, opts
   const projects = list.filter((p): p is NonNullable<typeof p> => Boolean(p && !p.archived && p.status === "Active"))
     .sort((a, b) => a.code.localeCompare(b.code));
   const project = projects.find((p) => p.id === projectId) ?? projects[0];
-  if (!project) return { projects, project: null, tasks: [], existing: null };
-  const [tasks, existing, leafRows] = await Promise.all([
+  if (!project) return { projects, project: null, tasks: [], mainTasks: [], existing: null };
+  const [tasks, existing, leafRows, mains] = await Promise.all([
     supabase.from("tasks").select("id, project_id, code, title, parent_id, status, progress_pct, assigned_to, created_by, contribution_locked")
       .eq("project_id", project.id).eq("assigned_to", userId).eq("archived", false).order("code"),
     supabase.from("daily_reports").select("*, daily_report_items(*, parent:tasks!daily_report_items_parent_task_id_fkey(code, title)), daily_report_attachments(*)")
       .eq("user_id", userId).eq("project_id", project.id).eq("report_date", opts.date ?? dhakaToday()).maybeSingle(),
     supabase.from("task_rollup").select("task_id, is_leaf, calculated_progress").eq("project_id", project.id),
+    // every open main task of the project (the same records as Responsibilities and the Tasklist): a new subtask can
+    // be typed under any of them (migration 37)
+    supabase.from("tasks").select("id, code, title, status").eq("project_id", project.id).is("parent_id", null).eq("archived", false)
+      .neq("status", "Completed").order("code"),
   ]);
   const leaf = new Map((leafRows.data ?? []).map((r) => [r.task_id, r.is_leaf]));
   // a task's progress as Responsibilities shows it: its own for a leaf, the weighted roll-up of its subtasks otherwise
@@ -112,6 +116,7 @@ export async function getReportFormData(userId: string, projectId?: string, opts
         parent: p ? { ...p, calculated_progress: calc.get(p.id) ?? null } : null,
       };
     }),
+    mainTasks: (mains.data ?? []).map((m) => ({ ...m, calculated_progress: calc.get(m.id) ?? null })),
     existing: existing.data ?? null,
   };
 }

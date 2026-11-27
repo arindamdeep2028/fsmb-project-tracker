@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canChangeProjectPm, canCreateProject, canExportCsv, canManageProject, taskCaps } from "@/lib/auth/capabilities";
+import { canChangeProjectPm, canCreateProject, canExportCsv, canManageProject, cellCaps, taskCaps } from "@/lib/auth/capabilities";
 import type { Session } from "@/lib/auth/session";
 
 const base = (over: Partial<Session> = {}): Session => ({
@@ -50,5 +50,27 @@ describe("capabilities mirror the database rules (UI only; RLS enforces)", () =>
     expect(pm.deadline && pm.lockContribution && pm.archive).toBe(true);
     expect(pm.remove).toBe(false);
     expect(taskCaps(base({ isAdmin: true }), task(), true, true).remove).toBe(true);
+  });
+});
+
+describe("allocation and deadline permissions (migration 37)", () => {
+  it("an engineer member sets the allocation of every task of the project, a colleague's included, unless it is locked", () => {
+    const colleague = taskCaps(base(), task({ assigned_to: "u-other", created_by: "u-other" }), false, true);
+    expect(colleague.allocation).toBe(true);
+    expect(colleague.member).toBe(false);                   // the rest of a colleague's task stays read-only
+    expect(taskCaps(base(), task({ contribution_locked: true }), false, true).allocation).toBe(false);
+    expect(cellCaps(colleague, { status: "In progress", isLeaf: true }).allocation).toBe(true);
+  });
+  it("someone who is not a member of the project sets no allocation", () => {
+    expect(taskCaps(base({ memberProjectIds: [] }), task(), false, true).allocation).toBe(false);
+  });
+  it("Admin, PM and Department Head keep the allocation (locked too) and the deadline; engineers never get deadlines", () => {
+    for (const s of [base({ isAdmin: true }), base({ pmProjectIds: ["p1"] }), base({ headedDepartmentIds: ["d1"] })]) {
+      const c = taskCaps(s, task({ contribution_locked: true }), true, true);
+      expect(c.allocation && c.deadline).toBe(true);
+    }
+    const eng = taskCaps(base(), task(), false, true);
+    expect(eng.deadline).toBe(false);
+    expect(cellCaps(eng, { status: "In progress", isLeaf: true }).endDate).toBe(false);
   });
 });

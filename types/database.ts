@@ -1935,6 +1935,7 @@ export type Database = {
       set_project_status: { Args: { p_project: string; p_status: Database["public"]["Enums"]["project_status"]; p_reason?: string | null }; Returns: undefined }
       set_task_deadline: { Args: { p_task: string; p_due: string }; Returns: Database["public"]["Tables"]["tasks"]["Row"] }
       set_task_end_date: { Args: { p_task: string; p_day: string }; Returns: Database["public"]["Tables"]["tasks"]["Row"] }
+      set_task_allocation: { Args: { p_task: string; p_pct: number | null }; Returns: undefined }
       send_chat_message: { Args: { p: Json }; Returns: string }
       start_direct_chat: { Args: { p_other: string }; Returns: string }
     }

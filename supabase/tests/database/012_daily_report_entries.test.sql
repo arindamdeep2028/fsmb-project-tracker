@@ -88,7 +88,7 @@ select is((pg_temp.item(pg_temp.report_of('11111111-0000-0000-0000-000000000015'
 select throws_ok($$select public.save_daily_report(jsonb_build_object('project_id', 'aaaaaaaa-0000-0000-0000-000000000002', 'update_text', 'dup',
   'items', jsonb_build_array(jsonb_build_object('task_id', 'cccccccc-0000-0000-0000-00000000035c', 'work_text', 'a'),
                              jsonb_build_object('task_id', 'cccccccc-0000-0000-0000-00000000035c', 'work_text', 'b'))))$$,
-  '21000', null, 'The same task twice in one save is refused');
+  '23514', null, 'The same task twice in one save is refused (migration 37: with a readable message; was 21000)');
 select lives_ok($$select public.save_daily_report(jsonb_build_object('project_id', 'aaaaaaaa-0000-0000-0000-000000000002', 'update_text', 'summary',
   'remove_task_ids', jsonb_build_array('cccccccc-0000-0000-0000-00000000035b')))$$, 'An entry removed on purpose');
 select is((select count(*)::int from public.daily_report_items where report_id = pg_temp.report_of('11111111-0000-0000-0000-000000000015', 'aaaaaaaa-0000-0000-0000-000000000002', app.dhaka_today())

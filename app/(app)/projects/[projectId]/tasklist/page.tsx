@@ -3,17 +3,19 @@ import { projectContext } from "@/lib/auth/project-guard";
 import { getProjectTaskTree } from "@/lib/data/tasks";
 import { getMembers } from "@/lib/data/projects";
 import { createClient } from "@/lib/supabase/server";
-import { phaseChoices, tasklistRows, type Category, type SheetRow, type TasklistTask } from "@/lib/tasklist";
+import { tasklistRows, type Category, type SheetRow, type TasklistTask } from "@/lib/tasklist";
 import { Tasklist } from "@/components/tasks/tasklist";
 import type { TaskNode } from "@/types/domain";
 
 export const metadata: Metadata = { title: "Tasklist" };
 
 /**
- * Tasklist: the project's real tasks in the team's sheet layout (phases, Task, Assigned Person, Status, Comments,
- * Priority), plus rows added on the Tasklist itself. Everyone who can see the project reads it (RLS). Every current
- * member of the project and its managers edit it while the project is not archived: task names, status, priority,
- * people and comments, and the added rows (migration 28). The database checks each change again.
+ * Tasklist: the project's real tasks (the same records as Responsibilities and the Daily Reports) in the team's sheet
+ * layout: each main task as a parent row with its subtasks under it, Assigned Person, Status, Allocation, Comments and
+ * Priority. Everyone who can see the project reads it (RLS). Every current member of the project and its managers edit
+ * it while the project is not archived: add tasks and subtasks, names, status, priority, allocation, people, comments
+ * and category (migrations 27, 28, 37). Deadlines are not on this sheet. The database checks each change again.
+ * Rows added on the Tasklist before tasks were shared (tasklist_rows) are shown as they were.
  */
 export default async function TasklistPage({ params }: { params: Promise<{ projectId: string }> }) {
   const { projectId: id } = await params;
@@ -47,10 +49,13 @@ export default async function TasklistPage({ params }: { params: Promise<{ proje
 
   const isMember = current.some((m) => m.user_id === s.userId);
   const canEdit = !project.archived && (manages || isMember);
+  // who a new task may go to (the task rules of the database): managers any current member; engineers themselves
+  // or an engineer member of the project
+  const owners = current.filter((m) => manages || m.user_id === s.userId || m.member_role === "engineer").map((m) => ({ id: m.user_id, name: m.full_name }));
   const toRow = (t: TaskNode): TasklistTask => ({
     id: t.id, code: t.code, title: t.title, parent_id: t.parent_id, status: t.status, priority: t.priority,
     assigned_to: t.assigned_to, assignee_name: t.assignee_name, created_by: t.created_by, contribution_locked: t.contribution_locked,
-    is_leaf: t.is_leaf, children: t.children.map(toRow), due: t.effective_due_at,
+    is_leaf: t.is_leaf, children: t.children.map(toRow), due: t.effective_due_at, contribution_pct: t.contribution_pct, share: t.sibling_share,
   });
   const roots = tree.map(toRow);
   const rows: SheetRow[] = (sheet.data ?? []).map((r) => ({
@@ -59,10 +64,9 @@ export default async function TasklistPage({ params }: { params: Promise<{ proje
   }));
   return (
     <Tasklist projectId={id} projectName={`${project.code} ${project.name}`}
-      data={{ loadedAt, rows: tasklistRows(roots, rows), phases: phaseChoices(roots), assignees, comments, categories }}
-      people={current.map((m) => ({ id: m.user_id, name: m.full_name }))}
-      canEdit={canEdit} archived={project.archived} canExport={manages}
-      /* every column, Deadline included, is edited by every member of the project and its managers (migration 32) */
-      canDeadline={canEdit} />
+      // "+ Add subtask" under every open main task, for every member (as in Responsibilities)
+      data={{ loadedAt, rows: tasklistRows(roots, rows, (t) => canEdit && t.status !== "Completed"), assignees, comments, categories }}
+      people={current.map((m) => ({ id: m.user_id, name: m.full_name }))} owners={owners} meId={s.userId}
+      canEdit={canEdit} archived={project.archived} canExport={manages} manages={manages} />
   );
 }

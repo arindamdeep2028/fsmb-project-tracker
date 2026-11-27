@@ -22,6 +22,7 @@ export async function getProjectTaskTree(projectId: string, opts: { onlyUser?: s
     is_leaf: r.get(t.id)?.is_leaf ?? true,
     calculated_progress: r.get(t.id)?.calculated_progress ?? t.progress_pct,
     effective_weight: r.get(t.id)?.effective_weight ?? null,
+    sibling_share: r.get(t.id)?.sibling_share ?? null,
     is_red: Boolean(f.get(t.id)?.is_red) && t.status !== "Completed",
     reasons: (f.get(t.id)?.reasons ?? []) as TaskNode["reasons"],
     deadline_status: f.get(t.id)?.deadline_status ?? null,

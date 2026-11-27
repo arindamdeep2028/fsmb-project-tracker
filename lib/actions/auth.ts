@@ -1,6 +1,9 @@
 "use server";
 import { redirect } from "next/navigation";
+import { createClient as createPlainClient } from "@supabase/supabase-js";
 import { createClient } from "@/lib/supabase/server";
+import { resetRedirect } from "@/lib/auth/site-url";
+import { siteUrl } from "@/lib/auth/site-url-server";
 import { callEdge } from "@/lib/edge";
 import type { ActionResult } from "@/lib/errors";
 import { password } from "@/lib/validation";
@@ -43,14 +46,24 @@ export async function signIn(_: ActionResult | null, form: FormData): Promise<Ac
   redirect(safeNext(next, landingForRole(profile.role)));
 }
 
+/**
+ * Forgot password: Supabase emails a recovery link that returns to this app's own address (siteUrl: the deployed
+ * domain in production, never localhost there) at /reset-password, where the page opens the new-password form.
+ * The link carries the recovery session in its #fragment (implicit flow: nothing to keep in this browser), so it
+ * works when it is opened on another device or browser, and the fragment never reaches a server or a log. The
+ * address must be in Supabase Auth's Redirect URLs list, otherwise Supabase sends its Site URL instead.
+ */
 export async function requestPasswordReset(_: ActionResult | null, form: FormData): Promise<ActionResult> {
   const email = String(form.get("email") ?? "").trim();
   if (!email.includes("@")) return { ok: false, message: "Enter the email address on your account." };
-  const supabase = await createClient();
-  await supabase.auth.resetPasswordForEmail(email, {
-    redirectTo: `${process.env.NEXT_PUBLIC_SITE_URL}/auth/callback?next=/reset-password`,
+  const auth = createPlainClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!, {
+    auth: { flowType: "implicit", persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
   });
-  // Same answer whether or not the address exists.
+  const { error } = await auth.auth.resetPasswordForEmail(email, { redirectTo: resetRedirect(await siteUrl()) });
+  // Same answer whether or not the address exists; only a refused request (e.g. too many in a short time) says so.
+  if (error && (error.status === 429 || /rate limit/i.test(error.message))) {
+    return { ok: false, message: "Too many reset emails were asked for. Wait a few minutes and try again." };
+  }
   return { ok: true, message: "If that address has an account, a reset link is on its way." };
 }
 

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { formatHours, parseHours, totalHours } from "@/lib/hours";
 import {
-  CATEGORIES, GENERAL_PHASE, TASKLIST_STATUSES, categoryLabel, personTone, phaseChoices, tasklistRows, tasklistStatus,
+  CATEGORIES, EARLIER_ROWS, TASKLIST_STATUSES, categoryLabel, personTone, tasklistRows, tasklistStatus,
   type SheetRow, type TasklistTask,
 } from "@/lib/tasklist";
 import { excelWidth, linesFor, rowHeight, toneFor } from "@/lib/xlsx";
@@ -61,40 +61,27 @@ describe("Tasklist rows", () => {
     id, code, title: `Title ${code}`, parent_id: null, status: "In progress", priority: "Normal", assigned_to: "u", assignee_name: "U",
     created_by: "u", contribution_locked: false, is_leaf: children.length === 0, children,
   });
-  it("makes each main task with subtasks a phase heading, with its subtasks numbered under it", () => {
-    const rows = tasklistRows([t("p2", "P01-T02", [t("b", "P01-T02b"), t("a", "P01-T02a")]), t("p10", "P01-T10", [t("c", "P01-T10a")])]);
-    expect(rows.map((r) => (r.kind === "phase" ? `# ${r.label} (${r.count})` : r.kind === "task" ? `${r.no} ${r.task.id}` : `row ${r.row.id}`))).toEqual([
-      "# Title P01-T02 (2)", "2a a", "2b b", "# Title P01-T10 (1)", "10a c",
-    ]);
+  const show = (rows: ReturnType<typeof tasklistRows>) => rows.map((r) =>
+    r.kind === "heading" ? `# ${r.label} (${r.count})` : r.kind === "task" ? `${r.level ? "  " : ""}${r.no} ${r.task.id}`
+      : r.kind === "add-subtask" ? `  + ${r.no}` : `  row ${r.row.id}`);
+  it("shows every main task as a parent row with its subtasks under it, in code order (the same records as Responsibilities)", () => {
+    const rows = tasklistRows([t("p10", "P01-T10", [t("c", "P01-T10a")]), t("x", "P01-T01"), t("p2", "P01-T02", [t("b", "P01-T02b"), t("a", "P01-T02a")])]);
+    expect(show(rows)).toEqual(["1 x", "2 p2", "  2a a", "  2b b", "10 p10", "  10a c"]);
+    expect(rows.filter((r) => r.kind === "task").map((r) => r.kind === "task" && r.level)).toEqual([0, 0, 1, 1, 0, 1]);
   });
-  it("puts single tasks under 'General tasks' when the list has phases, and no heading when it has none", () => {
-    const mixed = tasklistRows([t("x", "P01-T01"), t("p", "P01-T02", [t("a", "P01-T02a")]), t("y", "P01-T03"), t("z", "P01-T04")]);
-    expect(mixed.map((r) => (r.kind === "phase" ? `# ${r.label} (${r.count})` : r.kind === "task" ? r.no : r.row.id))).toEqual([
-      `# ${GENERAL_PHASE} (1)`, "1", "# Title P01-T02 (1)", "2a", `# ${GENERAL_PHASE} (2)`, "3", "4",
-    ]);
-    const flat = tasklistRows([t("x", "P01-T01"), t("y", "P01-T02")]);
-    expect(flat.every((r) => r.kind === "task")).toBe(true);
+  it("closes each main task with a '+ Add subtask' line when allowed, a task without subtasks included", () => {
+    const tree = [t("x", "P01-T01"), t("p", "P01-T02", [t("a", "P01-T02a")]), { ...t("d", "P01-T03"), status: "Completed" }];
+    expect(show(tasklistRows(tree, [], (m) => m.status !== "Completed"))).toEqual(["1 x", "  + 1", "2 p", "  2a a", "  + 2", "3 d"]);
+    expect(show(tasklistRows(tree)).some((s) => s.includes("+"))).toBe(false);
   });
-  it("puts rows added on the Tasklist after the tasks of their phase, in the order added", () => {
+  it("keeps earlier Tasklist rows (not tasks): under their main task, the rest at the end under their own heading", () => {
     const row = (id: string, phaseId: string | null, position: number): SheetRow => ({ id, phaseId, position, title: "", status: "Not started", priority: "Normal", comment: "", category: "General" });
-    const show = (rows: ReturnType<typeof tasklistRows>) =>
-      rows.map((r) => (r.kind === "phase" ? `# ${r.label} (${r.count})` : r.kind === "task" ? r.no : `row ${r.row.id}`));
-    const tree = [t("x", "P01-T01"), t("p", "P01-T02", [t("a", "P01-T02a")]), t("q", "P01-T03", [t("b", "P01-T03a")])];
-    // "lost": its phase (P01-T01) is not a heading, so it goes to General tasks
-    expect(show(tasklistRows(tree, [row("r2", "p", 2), row("r1", "p", 1), row("g1", null, 3), row("lost", "x", 4)]))).toEqual([
-      `# ${GENERAL_PHASE} (1)`, "1", "# Title P01-T02 (3)", "2a", "row r1", "row r2", "# Title P01-T03 (1)", "3a",
-      `# ${GENERAL_PHASE} (2)`, "row g1", "row lost",
+    const tree = [t("x", "P01-T01"), t("p", "P01-T02", [t("a", "P01-T02a")])];
+    expect(show(tasklistRows(tree, [row("r2", "p", 2), row("r1", "p", 1), row("g1", null, 3), row("lost", "gone", 4), row("on-x", "x", 5)], () => true))).toEqual([
+      "1 x", "  + 1", "  row on-x", "2 p", "  2a a", "  + 2", "  row r1", "  row r2", `# ${EARLIER_ROWS} (2)`, "  row g1", "  row lost",
     ]);
-    // the list ends with single tasks: their General heading takes the rows too
-    expect(show(tasklistRows([t("p", "P01-T02", [t("a", "P01-T02a")]), t("y", "P01-T03")], [row("g", null, 1)]))).toEqual([
-      "# Title P01-T02 (1)", "2a", `# ${GENERAL_PHASE} (2)`, "3", "row g",
-    ]);
-    // no phases, no tasks: just the rows
-    expect(show(tasklistRows([], [row("a", null, 1), row("b", null, 2)]))).toEqual(["row a", "row b"]);
-  });
-  it("offers the current phase headings as phases for new rows", () => {
-    expect(phaseChoices([t("x", "P01-T01"), t("q", "P01-T10", [t("b", "P01-T10a")]), t("p", "P01-T02", [t("a", "P01-T02a")])]))
-      .toEqual([{ id: "p", label: "2. Title P01-T02" }, { id: "q", label: "10. Title P01-T10" }]);
+    // no tasks: just the earlier rows
+    expect(show(tasklistRows([], [row("a", null, 1), row("b", null, 2)]))).toEqual([`# ${EARLIER_ROWS} (2)`, "  row a", "  row b"]);
   });
   it("checks Add rows and Tasklist edits like the database", () => {
     const P = "aaaaaaaa-0000-0000-0000-000000000001";

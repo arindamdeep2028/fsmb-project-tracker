@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  OTHER, blankEntry, buildSubmission, entriesFromSaved, entriesTotalHours, reportView, validateEntries,
+  NEW, NEW_SUB, OTHER, blankEntry, buildSubmission, nameKey, entriesFromSaved, entriesTotalHours, reportView, validateEntries,
   type EntryDraft, type SavedItem, type SavedReport,
 } from "@/lib/report-entries";
 import type { StepOption } from "@/lib/report-items";
@@ -159,5 +159,41 @@ describe("how a report reads in the Daily Reports sheet and Excel", () => {
     const row: DailyRow = { key: "r", date: "2026-11-20", dayNo: 5, offDay: false, reportId: "r", userId: "u", locked: false, edit: null, hours: 5.5,
       mainTask: v.entries, entries: true, dailySubTask: v.text, assignedTo: "Deep", issues: v.issues, nextTask: v.nextTask, remarks: "" };
     expect(dailyExcelLine(row)[3]).toBe("1. Format check / a. Subtask 1\n3.0 hrs · 50%\nTemplate\n2. Testing\n2.5 hrs · 30%\nTest");
+  });
+});
+
+describe("entries typed by name (migration 37)", () => {
+  const PARENT = "aaaaaaaa-0000-4000-8000-0000000000f1";
+  it("a new main task, a new subtask under a typed task, and a new subtask under an existing task are sent by name", () => {
+    const a = entry({ topId: NEW, taskId: NEW, newTask: "  Field  test ", hours: "2", status: "In progress", progress: "10", work: "Planned it" });
+    const b = entry({ topId: NEW, taskId: NEW_SUB, newTask: "Field test", newSub: "Set up rig", hours: "1", status: "Completed", progress: "", work: "Rig ready" });
+    const c = entry({ topId: PARENT, taskId: NEW_SUB, newSub: "Write notes", hours: "1", status: "Not started", progress: "0", work: "Started" });
+    expect(validateEntries([a, b, c], options)).toEqual({ ok: true, errors: {}, form: null });
+    const sub = buildSubmission([a, b, c], options, [], { [PARENT]: "5. Other task" });
+    expect(sub.items.map((i) => i.new)).toEqual([
+      { parent_title: "Field  test" }, { parent_title: "Field test", subtask_title: "Set up rig" }, { parent_id: PARENT, subtask_title: "Write notes" },
+    ]);
+    expect(sub.items.every((i) => i.task_id === undefined)).toBe(true);
+    expect(sub.items[1]).toMatchObject({ status_after: "Completed", progress_after: 100 });
+    expect(sub.update_text).toContain("5. Other task / Write notes: Started");
+    // the server accepts exactly this shape
+    expect(reportInput.safeParse({ project_id: PARENT, update_text: sub.update_text, items: sub.items }).success).toBe(true);
+  });
+  it("needs the typed names, a status and a completion", () => {
+    const v = validateEntries([entry({ topId: NEW, taskId: NEW_SUB, newTask: " ", newSub: "", hours: "1", status: "", progress: "x", work: "w" })], options);
+    expect(v.errors[Object.keys(v.errors)[0]]).toMatchObject({ newTask: expect.any(String), newSub: expect.any(String), status: expect.any(String), progress: "0 to 100" });
+  });
+  it("the same typed name twice (any case or spacing) is one task: refused on the later entry", () => {
+    const a = entry({ topId: NEW, taskId: NEW, newTask: "Field test", hours: "1", status: "In progress", progress: "0", work: "w" });
+    const b = entry({ key: "dup", topId: NEW, taskId: NEW, newTask: "field   TEST", hours: "1", status: "In progress", progress: "0", work: "w" });
+    expect(validateEntries([a, b], options).errors.dup?.subtask).toMatch(/Already in entry 1/);
+    expect(nameKey("  Field   TEST ")).toBe("field test");
+  });
+  it("an item names either a chosen task or a typed one, never both or neither", () => {
+    const base = { project_id: PARENT, update_text: "x" };
+    expect(reportInput.safeParse({ ...base, items: [{ status_after: "In progress" }] }).success).toBe(false);
+    expect(reportInput.safeParse({ ...base, items: [{ task_id: PARENT, new: { parent_title: "A" } }] }).success).toBe(false);
+    expect(reportInput.safeParse({ ...base, items: [{ new: { parent_id: PARENT } }] }).success).toBe(false);
+    expect(reportInput.safeParse({ ...base, items: [{ new: { parent_id: PARENT, parent_title: "A", subtask_title: "b" } }] }).success).toBe(false);
   });
 });

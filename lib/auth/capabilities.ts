@@ -69,6 +69,11 @@ export type TaskCaps = {
   progress: boolean;
   priority: boolean;
   contribution: boolean;
+  /**
+   * the Allocation cell (set_task_allocation, migration 37): the project's managers on every task; every current
+   * member of the project on any task or subtask of it (engineers set the allocations), unless a manager locked it
+   */
+  allocation: boolean;
   titleAndAssignee: boolean;
   deadline: boolean;
   lockContribution: boolean;
@@ -80,22 +85,25 @@ export type TaskCaps = {
 /** Which cells of an existing Responsibilities row a viewer may edit in place (spreadsheet view). */
 export type CellCaps = {
   title: boolean; assignee: boolean; remarks: boolean; endDate: boolean; priority: boolean; progress: boolean;
+  /** the Allocation cell (any task of a project the viewer is a member or manager of, unless locked for them) */
+  allocation: boolean;
   /** statuses offered in the Status dropdown (Completed goes through Mark Done, which checks open subtasks) */
   statuses: TaskStatus[];
 };
 
 /**
- * Which cells of an existing Responsibilities row a viewer edits in place (migration 32):
- *   Admin, project PM, Department Head   every cell
- *   engineer member of the project       every cell but End Date, on their own tasks only (assigned to them or
- *                                        created by them); a colleague's task is read-only (member_update_task)
+ * Which cells of an existing Responsibilities row a viewer edits in place (migrations 32, 37):
+ *   Admin, project PM, Department Head   every cell, deadlines too (the Deadline column of Responsibilities and the Tasklist)
+ *   engineer member of the project       every cell but deadlines, on their own tasks only (assigned to them or
+ *                                        created by them); a colleague's task is read-only (member_update_task),
+ *                                        except Allocation, which they set on every task (set_task_allocation)
  *   anyone else                          their existing rights (e.g. the assignee of a project they have left)
  * Every user who may change a status may also move a Completed task back to any other status. Progress is typed
  * only on a task without subtasks that is not Completed (a parent's progress is calculated).
  */
 export function cellCaps(c: TaskCaps | undefined, t: { status: TaskStatus; isLeaf: boolean }): CellCaps {
   const done = t.status === "Completed";
-  if (!c) return { title: false, assignee: false, remarks: false, endDate: false, priority: false, progress: false, statuses: [] };
+  if (!c) return { title: false, assignee: false, remarks: false, endDate: false, priority: false, progress: false, allocation: false, statuses: [] };
   const all = c.manager || c.member;
   return {
     title: all || c.titleAndAssignee,
@@ -104,6 +112,7 @@ export function cellCaps(c: TaskCaps | undefined, t: { status: TaskStatus; isLea
     endDate: c.manager && c.deadline && !done,
     priority: all || c.priority,
     progress: (all || c.progress) && t.isLeaf && !done,
+    allocation: c.allocation,
     statuses: c.statuses.filter((s) => s !== "Completed"),
   };
 }
@@ -124,7 +133,7 @@ export function taskCaps(s: Session, t: TaskRef, managesProject: boolean, isLeaf
   if (managesProject) {
     return {
       manager: true, member: s.memberProjectIds.includes(t.project_id), isAssignee, statuses: ALL_STATUSES.filter((x) => x !== t.status), progress: isLeaf,
-      priority: true, contribution: true, titleAndAssignee: true, deadline: true, lockContribution: true,
+      priority: true, contribution: true, allocation: true, titleAndAssignee: true, deadline: true, lockContribution: true,
       archive: true, remove: s.isAdmin, comment: true,
     };
   }
@@ -142,6 +151,7 @@ export function taskCaps(s: Session, t: TaskRef, managesProject: boolean, isLeaf
     progress: isAssignee && isLeaf && t.status !== "Completed",
     priority: isAssignee,
     contribution: (isAssignee || isCreator) && !t.contribution_locked,
+    allocation: s.memberProjectIds.includes(t.project_id) && !t.contribution_locked,
     titleAndAssignee: isCreator && notStarted,
     deadline: false,
     lockContribution: false,

@@ -2,6 +2,8 @@
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { callEdge } from "@/lib/edge";
+import { resetRedirect } from "@/lib/auth/site-url";
+import { siteUrl } from "@/lib/auth/site-url-server";
 import { type ActionResult, fail } from "@/lib/errors";
 import { firstIssue, inviteInput, setPasswordInput, settingsInput, type InviteInput, type SetPasswordInput } from "@/lib/validation";
 import type { Enums, TablesUpdate } from "@/types/database";
@@ -40,8 +42,9 @@ export async function setUserPassword(input: SetPasswordInput): Promise<ActionRe
   return r.ok ? { ok: true, message: "Password changed. Share it with them privately." } : { ok: false, message: r.message };
 }
 
+/** Admin: email a user a password-reset link; it returns to this app's own address (see requestPasswordReset). */
 export async function sendResetLink(userId: string): Promise<ActionResult> {
-  const r = await callEdge("auth-admin", { action: "reset_link", user_id: userId, redirect_to: `${process.env.NEXT_PUBLIC_SITE_URL}/auth/callback?next=/reset-password` });
+  const r = await callEdge("auth-admin", { action: "reset_link", user_id: userId, redirect_to: resetRedirect(await siteUrl()) });
   return r.ok ? { ok: true, message: "Reset link sent" } : { ok: false, message: r.message };
 }
 

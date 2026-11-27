@@ -51,6 +51,8 @@ export type TaskNode = TaskRow & {
   is_leaf: boolean;
   calculated_progress: number | null;
   effective_weight: number | null;
+  /** allocation share among its siblings (main tasks: the project's main tasks; subtasks: its task's subtasks), 0–1 */
+  sibling_share: number | null;
   is_red: boolean;
   reasons: Enums<"breach_reason">[];
   deadline_status: string | null;

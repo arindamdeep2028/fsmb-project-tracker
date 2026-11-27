@@ -179,3 +179,12 @@ export function entryFacts(m: { work?: string | null; hours?: number | null; pro
   const h = m.hours != null ? `${Number.isInteger(Number(m.hours)) ? Number(m.hours).toFixed(1) : String(Math.round(Number(m.hours) * 100) / 100)} hrs` : null;
   return [h, m.progress != null ? `${Number(m.progress)}%` : null].filter(Boolean).join(" · ");
 }
+
+/**
+ * An allocation as Responsibilities and the Tasklist show it, from its calculated share (0–1, task_rollup.sibling_share):
+ * "40%", "12.5%", "—" when it has none.
+ */
+export function allocationText(share: number | null | undefined): string {
+  if (share == null || !Number.isFinite(Number(share))) return "—";
+  return `${Math.round(Number(share) * 10000) / 100}%`;
+}

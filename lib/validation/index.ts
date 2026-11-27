@@ -50,8 +50,19 @@ export type CellPatch = z.input<typeof cellPatch>;
 export const workHours = z.number().gt(0, "Working hours must be more than 0").max(24, "Working hours can't be more than 24")
   .refine((n) => Math.abs(Math.round(n * 100) - n * 100) < 1e-6, "Working hours: two decimals at most").nullable().optional();
 
+/** A task or subtask an entry names by text (migration 37): found by name at that level, or created for the report's person. */
+const taskName = z.string().trim().min(1, "Type the name of the task").max(300, "A task name can be 300 characters at most");
+export const newTaskRef = z.object({
+  parent_id: id.optional(),
+  parent_title: taskName.optional(),
+  subtask_title: taskName.optional(),
+}).strict().refine((r) => Boolean(r.parent_id) !== Boolean(r.parent_title), "Choose the task, or type the name of a new one")
+  .refine((r) => !r.parent_id || Boolean(r.subtask_title), "Type the name of the new subtask");
+
 export const reportItem = z.object({
-  task_id: id,
+  /** the chosen task or subtask; or, instead, `new`: one named by text */
+  task_id: id.optional(),
+  new: newTaskRef.optional(),
   progress_after: z.number().min(0).max(100).nullable().optional(),
   status_after: taskStatus.nullable().optional(),
   note: z.string().max(3000).optional().nullable(),
@@ -60,7 +71,7 @@ export const reportItem = z.object({
   work_text: z.string().trim().min(1, "Write the work done today").max(3000).optional(),
   issues: z.string().max(3000).optional().nullable(),
   next_task_text: z.string().max(1000).optional().nullable(),
-});
+}).refine((i) => Boolean(i.task_id) !== Boolean(i.new), "Choose the task of each entry, or type its name");
 export const reportInput = z.object({
   project_id: id,
   /** Admin only: another current member's report, and an earlier date (others: their own report for today) */

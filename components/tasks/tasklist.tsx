@@ -2,14 +2,15 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { AlertCircle, Check, Download, ExternalLink, Loader2, Plus, Trash2, X } from "lucide-react";
+import { AlertCircle, Check, CornerDownRight, Download, ExternalLink, Loader2, Plus, Trash2, X } from "lucide-react";
 import {
-  addTaskAssignee, addTasklistRowAssignee, addTasklistRows, removeTaskAssignee, removeTasklistRow, removeTasklistRowAssignee,
+  addTaskAssignee, addTasklistRowAssignee, removeTaskAssignee, removeTasklistRow, removeTasklistRowAssignee,
   saveTasklistCategory, saveTasklistComment, setTasklistDeadline, updateTasklistRow, updateTasklistTask,
 } from "@/lib/actions/tasklist";
+import { createTask, setAllocation } from "@/lib/actions/tasks";
 import { STATUS_TONE, dhakaDateOf, sheetDay } from "@/lib/sheet";
 import { caretToStart, cellKeyAction } from "@/lib/sheet-keys";
-import { DateCell, PriorityBadge, PrioritySelect, onSheetKeyDownCapture } from "@/components/tasks/cells";
+import { AllocationCell, DateCell, PriorityBadge, PrioritySelect, allocationText, onSheetKeyDownCapture } from "@/components/tasks/cells";
 import {
   CATEGORIES, CATEGORY_TONE, TASKLIST_STATUSES, categoryLabel, personTone, tasklistStatus,
   type Category, type SheetRow, type TasklistRow, type TasklistTask,
@@ -27,24 +28,24 @@ type Save = (fn: () => Promise<ActionResult>, show?: Record<string, unknown>) =>
 
 /**
  * One layout for every project's Tasklist (the same columns, widths, row height, wrapping and alignment whatever
- * the project): Task | Assigned Person | Status | Deadline | Comments | Priority.
+ * the project): Task | Assigned Person | Status | Deadline | Allocation | Comments | Priority. Deadline is the task's
+ * one stored deadline (the same value as Responsibilities' Deadline column): everyone sees it; only the project's PM,
+ * its Department Head or an Admin set or change it (the database checks that again, migration 37).
  */
-const WIDTHS = [420, 230, 130, 124, 230, 120];
+const WIDTHS = [420, 230, 130, 130, 124, 230, 120];
 /**
  * Every body row has the height of a task row of the reference project (002 R1 measurements: 41px), and the
  * Task cell has the same three slots in every row — number, name, category + icon — so names, categories and
- * icons line up down the column whether a row is a task, an added row or a row without an icon.
+ * icons line up down the column whether a row is a task, a subtask or an earlier Tasklist row.
  */
 const ROW = "h-[41px]";
-const NO_SLOT = "w-7 shrink-0 pt-1 text-right text-[13px] font-semibold text-ink-soft";
+const NO_SLOT = "w-8 shrink-0 pt-1 text-right text-[13px] font-semibold text-ink-soft";
 const ICON_SLOT = "flex w-4 shrink-0 justify-center pt-1";
-const HEAD = ["Task", "Assigned Person", "Status", "Deadline", "Comments", "Priority"];
+const HEAD = ["Task", "Assigned Person", "Status", "Deadline", "Allocation", "Comments", "Priority"];
 const COLS = HEAD.length;
 /** The Excel file adds a Category column after Task. */
-const EXPORT_HEAD = ["Task", "Category", "Assigned Person", "Status", "Deadline", "Comments", "Priority"];
-const EXPORT_WIDTHS = [420, 110, 230, 130, 110, 230, 120];
-const COUNTS = ["1", "5", "10", "20"];
-const MAX_ADD = 50;
+const EXPORT_HEAD = ["Task", "Category", "Assigned Person", "Status", "Deadline", "Allocation", "Comments", "Priority"];
+const EXPORT_WIDTHS = [420, 110, 230, 130, 110, 110, 230, 120];
 
 function Chip({ person, onRemove, owner }: { person: Person; onRemove?: () => void; owner?: boolean }) {
   const [bg, fg] = personTone(person.id);
@@ -158,13 +159,12 @@ function PeopleCell({ name, owner, extra, people, editable, onAdd, onRemove }: {
   );
 }
 
+
 /** One load of the page's data; `loadedAt`: server time just before it was read. */
 export type TasklistData = {
   loadedAt: string;
   rows: TasklistRow[];
-  /** the headings a Tasklist row can go under */
-  phases: { id: string; label: string }[];
-  /** extra assigned people per task, and the people of each Tasklist row (by row id) */
+  /** extra assigned people per task, and the people of each earlier Tasklist row (by row id) */
   assignees: Record<string, Person[]>;
   comments: Record<string, string>;
   /** General / Urgent of each existing task (missing = General) */
@@ -180,21 +180,26 @@ type Local = { v: unknown; at: number; seq: number };
 const STALE_RETRIES = 3;
 
 /**
- * The project's Tasklist, laid out like the team's Google Sheet: a dark header, phase headings, then each task with
- * its Assigned Person chips, Status, Comments and Priority (no percentage column), followed by rows added here with
- * "Add rows". Every member of the project edits it (cells save on their own; the bar above shows the save state);
- * the database checks every change again.
+ * The project's Tasklist, laid out like the team's Google Sheet: a dark header, then each main task as a parent
+ * row with its subtasks under it (1a, 1b, …) and a "+ Add subtask" line, with Assigned Person chips, Status,
+ * Allocation, Comments and Priority. These are the project's real tasks: the same records as Responsibilities and
+ * the Daily Reports, so a task added or changed here is there at once, and the other way round. Every member of the
+ * project edits it (cells save on their own; the bar above shows the save state); the database checks every change.
  *
  * Saved values never flicker back: a change shows at once and stays until page data loaded after its save comes in,
  * and page data whose load started before the latest save (a refresh still on its way) is not shown; a fresh load is
  * asked for instead.
  */
-export function Tasklist({ projectId, projectName, data, people, canEdit, archived, canExport, canDeadline = false }: {
+export function Tasklist({ projectId, projectName, data, people, owners, meId, canEdit, archived, canExport, manages = false }: {
   projectId: string; projectName: string; data: TasklistData; people: Person[];
+  /** who a new task or subtask may go to: managers any current member, engineers themselves or an engineer member */
+  owners: Person[]; meId: string;
   canEdit: boolean; archived: boolean; canExport: boolean;
-  /** the viewer may change task deadlines: every member of the project and its managers (migration 32) */
-  canDeadline?: boolean;
+  /** the viewer is the project's PM, Department Head or an Admin (changes a locked allocation too, and deadlines) */
+  manages?: boolean;
 }) {
+  // deadlines: the project's PM, Department Head or Admin only; everyone else reads them
+  const canDeadline = canEdit && manages;
   const router = useRouter();
   const toast = useToast();
   const [snap, setSnap] = useState(data);
@@ -204,11 +209,6 @@ export function Tasklist({ projectId, projectName, data, people, canEdit, archiv
   const seq = useRef(0);
   const [pending, setPending] = useState(0);
   const [state, setState] = useState<{ ok: boolean; message: string } | null>(null);
-  const [count, setCount] = useState("1");
-  const [custom, setCustom] = useState("3");
-  const [category, setCategory] = useState<Category>("General");
-  const [adding, setAdding] = useState(false);
-  const [focusRow, setFocusRow] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
 
   // take new page data only if it was loaded after the latest save; drop the local values it now contains
@@ -222,6 +222,10 @@ export function Tasklist({ projectId, projectName, data, people, canEdit, archiv
 
   const val = <T,>(key: string, loaded: T): T => (key in local ? (local[key].v as T) : loaded);
   const savedAtOf = (r: ActionResult) => (r.ok ? Date.parse(((r.data ?? {}) as { at?: string }).at ?? "") || 0 : 0);
+  const done = (r: ActionResult) => {
+    if (r.ok) { setState({ ok: true, message: "All changes saved" }); router.refresh(); }
+    else { setState({ ok: false, message: r.message }); toast({ ok: false, message: r.message }); }
+  };
 
   /** Run a save; `show`: the values to show at once (by key) while it is on its way and until newer data arrives. */
   const save: Save = async (fn, show = {}) => {
@@ -243,32 +247,48 @@ export function Tasklist({ projectId, projectName, data, people, canEdit, archiv
         return n;
       });
     }
-    if (r.ok) { setState({ ok: true, message: "All changes saved" }); router.refresh(); }
-    else { setState({ ok: false, message: r.message }); toast({ ok: false, message: r.message }); }
+    done(r);
     return r.ok;
   };
 
-  async function addRows(n: number, phaseId: string | null, cat: Category) {
-    if (!(n >= 1 && n <= MAX_ADD) || !Number.isInteger(n)) { toast({ ok: false, message: `Add 1 to ${MAX_ADD} rows at a time` }); return; }
-    setAdding(true);
-    setPending((x) => x + 1);
-    const r = await addTasklistRows({ project_id: projectId, count: n, phase_id: phaseId, category: cat })
+  /** The Allocation cell: its own draft and mark; the bar and the page data follow the save. */
+  const saveAllocation = async (taskId: string, v: number | null) => {
+    setPending((n) => n + 1);
+    const r = await setAllocation(taskId, v).catch(() => ({ ok: false as const, message: "Couldn't reach the server. Try again." }));
+    setPending((n) => n - 1);
+    if (r.ok) { setState({ ok: true, message: "All changes saved" }); router.refresh(); } else setState({ ok: false, message: r.message });
+    return r;
+  };
+
+  /**
+   * A new main task (parent null) or a subtask, by name: a real task, assigned to the main task's owner (a subtask)
+   * or to the viewer when they may own it, else to the first person it may go to. Urgent: its category is set next.
+   */
+  const ownerOk = (id: string) => owners.some((o) => o.id === id);
+  async function addTask(title: string, parent: TasklistTask | null, cat: Category): Promise<boolean> {
+    const owner = parent && ownerOk(parent.assigned_to) ? parent.assigned_to : ownerOk(meId) ? meId : owners[0]?.id;
+    if (!owner) { toast({ ok: false, message: "There is no current member this task can be assigned to." }); return false; }
+    setPending((n) => n + 1);
+    const r = await createTask({ project_id: projectId, parent_id: parent?.id ?? null, title, priority: "Normal", assigned_to: owner })
       .catch(() => ({ ok: false as const, message: "Couldn't reach the server. Try again." }));
-    setPending((x) => x - 1);
-    setAdding(false);
-    toast({ ok: r.ok, message: r.message ?? (r.ok ? "Rows added" : "Couldn't add rows") });
-    setState(r.ok ? { ok: true, message: "All changes saved" } : { ok: false, message: r.message ?? "Couldn't add rows" });
-    if (r.ok) {
-      lastSave.current = Math.max(lastSave.current, savedAtOf(r));
-      setFocusRow(r.data?.ids?.[0] ?? null);
-      router.refresh();
+    let note: string | null = null;
+    if (r.ok && cat === "Urgent" && r.data) {
+      const c = await saveTasklistCategory({ task_id: r.data.id, category: "Urgent", project_id: projectId }).catch(() => ({ ok: false as const, message: "" }));
+      if (!c.ok) note = "its category could not be set to Urgent";
     }
+    setPending((n) => n - 1);
+    if (r.ok) {
+      toast({ ok: true, message: note ? `${r.message}, but ${note}` : `${r.message ?? "Task added"}${parent ? ` under ${parent.code}` : ""}` });
+      setState({ ok: true, message: "All changes saved" });
+      router.refresh();
+    } else { setState({ ok: false, message: r.message ?? "Couldn't add the task" }); toast({ ok: false, message: r.message ?? "Couldn't add the task" }); }
+    return r.ok;
   }
 
   // what is shown: the loaded data with the local values on top (removed rows left out)
   const people_ = (id: string) => val(`p:${id}`, snap.assignees[id] ?? []);
   const rows: TasklistRow[] = snap.rows.flatMap((r): TasklistRow[] => {
-    if (r.kind === "phase") return [r];
+    if (r.kind === "heading" || r.kind === "add-subtask") return [r];
     if (r.kind === "row") {
       const x = r.row, k = `r:${x.id}:`;
       if (val(`x:${x.id}`, false)) return [];
@@ -280,6 +300,7 @@ export function Tasklist({ projectId, projectName, data, people, canEdit, archiv
   });
   const commentOf = (id: string) => val(`c:${id}`, snap.comments[id] ?? "");
   const categoryOf = (id: string) => val<Category>(`g:${id}`, snap.categories[id] ?? "General");
+  const mainCount = rows.filter((r) => r.kind === "task" && r.level === 0).length;
 
   async function exportExcel() {
     setExporting(true);
@@ -287,19 +308,21 @@ export function Tasklist({ projectId, projectName, data, people, canEdit, archiv
       const out: (string | null)[][] = [];
       const heads: number[] = [];
       for (const r of rows) {
-        if (r.kind === "phase") { heads.push(out.length); out.push([r.label, null, null, null, sheetDay(r.due) || null, null, null]); continue; }
+        if (r.kind === "add-subtask") continue;
+        if (r.kind === "heading") { heads.push(out.length); out.push([r.label, null, null, null, null, null, null, null]); continue; }
         if (r.kind === "row") {
           const x = r.row;
-          out.push([x.title || "-", categoryLabel(x.category), people_(x.id).map((p) => p.name).join(", "), tasklistStatus(x.status), "-", x.comment || "-", x.priority]);
+          out.push([x.title || "-", categoryLabel(x.category), people_(x.id).map((p) => p.name).join(", "), tasklistStatus(x.status), "-", "-", x.comment || "-", x.priority]);
           continue;
         }
         const t = r.task;
+        if (r.level === 0) heads.push(out.length);
         const names = [t.assignee_name ?? "", ...people_(t.id).map((p) => p.name)].filter(Boolean).join(", ");
-        out.push([`${r.no}. ${t.title}`, categoryLabel(categoryOf(t.id)), names, tasklistStatus(t.status), sheetDay(t.due) || "-", commentOf(t.id) || "-", t.priority]);
+        out.push([`${r.level ? "    " : ""}${r.no}. ${t.title}`, categoryLabel(categoryOf(t.id)), names, tasklistStatus(t.status), sheetDay(t.due) || "-", allocationText(t.share), commentOf(t.id) || "-", t.priority]);
       }
       await downloadXlsx(`${projectName.replace(/[^\w-]+/g, "-")}-tasklist`, [{
         name: "Tasklist", title: projectName,
-        columns: EXPORT_HEAD.map((header, i) => ({ header, width: EXPORT_WIDTHS[i], kind: i === 3 ? "status" : i === 6 ? "priority" : "text", align: i === 1 || i === 3 || i === 4 || i === 6 ? "center" : "left" })),
+        columns: EXPORT_HEAD.map((header, i) => ({ header, width: EXPORT_WIDTHS[i], kind: i === 3 ? "status" : i === 7 ? "priority" : "text", align: i === 1 || i === 3 || i === 4 || i === 5 || i === 7 ? "center" : "left" })),
         rows: out, headerFill: "#34483c",
         rowStyle: (i) => (heads.includes(i) ? { fill: "#dfe8e0", color: "#26332b", bold: true } : undefined),
       }]);
@@ -316,7 +339,6 @@ export function Tasklist({ projectId, projectName, data, people, canEdit, archiv
     onRemove: (userId: string) => void save(() => remove(userId), { [`p:${id}`]: people_(id).filter((x) => x.id !== userId) }),
   });
 
-  const n = count === "custom" ? Number(custom) : Number(count);
   const cell = "border border-line px-2 py-1 align-middle";
   return (
     <div className="space-y-3">
@@ -324,7 +346,7 @@ export function Tasklist({ projectId, projectName, data, people, canEdit, archiv
         <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-sm text-ink-soft">
           <span>
             {archived ? "This project is archived, so its Tasklist is read-only."
-              : canEdit ? "Click a cell to edit it. Changes save on their own (Enter or click away; Esc cancels)."
+              : canEdit ? "Click a cell to edit it. Changes save on their own (Enter or click away; Esc cancels). Tasks here are the same as in Responsibilities."
                 : "Only members of this project can edit its Tasklist."}
           </span>
           {canEdit ? (
@@ -337,74 +359,43 @@ export function Tasklist({ projectId, projectName, data, people, canEdit, archiv
           ) : null}
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {canEdit ? (
-            <form data-testid="add-rows-form" className="flex flex-wrap items-center gap-1.5 rounded-lg border border-line bg-panel px-2 py-1"
-              onSubmit={(e) => { e.preventDefault(); void addRows(n, null, category); }}>
-              <span className="text-sm font-semibold text-ink">Add</span>
-              <select aria-label="How many rows" value={count} onChange={(e) => setCount(e.target.value)} className="h-8 rounded border border-line bg-panel px-1 text-sm">
-                {COUNTS.map((c) => <option key={c} value={c}>{c}</option>)}
-                <option value="custom">Custom…</option>
-              </select>
-              {count === "custom" ? (
-                <input aria-label="Number of rows" type="number" min={1} max={MAX_ADD} step={1} value={custom} onChange={(e) => setCustom(e.target.value)}
-                  className="h-8 w-16 rounded border border-line bg-panel px-1.5 text-sm" />
-              ) : null}
-              <span className="text-sm text-ink-soft">{n === 1 ? "row" : "rows"} as</span>
-              <select aria-label="Category of the new rows" value={category} onChange={(e) => setCategory(e.target.value as Category)} className="h-8 rounded border border-line bg-panel px-1 text-sm">
-                {CATEGORIES.map((c) => <option key={c} value={c}>{categoryLabel(c)}</option>)}
-              </select>
-              <Button size="sm" type="submit" pending={adding} data-testid="add-rows"><Plus size={15} className="mr-1" />Add row{n === 1 ? "" : "s"}</Button>
-            </form>
-          ) : null}
+          {canEdit ? <NewTaskForm onAdd={(title, cat) => addTask(title, null, cat)} /> : null}
           {canExport ? <Button variant="secondary" size="sm" onClick={exportExcel} pending={exporting}><Download size={16} className="mr-1" />Export Excel</Button> : null}
         </div>
       </div>
       <div className="max-h-[calc(100vh-13rem)] overflow-auto rounded-lg border border-line bg-panel" onKeyDownCapture={onSheetKeyDownCapture}>
-        <table className="w-full min-w-[1254px] table-fixed border-collapse text-sm" data-testid="tasklist" data-sheet="tasklist">
+        <table className="w-full min-w-[1384px] table-fixed border-collapse text-sm" data-testid="tasklist" data-sheet="tasklist">
           <colgroup>{WIDTHS.map((w, i) => <col key={i} style={{ width: w }} />)}</colgroup>
           <thead className="sticky top-0 z-10">
             <tr className="bg-steel text-white">{HEAD.map((h) => <th key={h} className="border border-steel-dark px-2.5 py-2 text-center font-semibold">{h}</th>)}</tr>
           </thead>
           <tbody>
-            {rows.length === 0 ? (
-              <tr><td colSpan={COLS} className="px-3 py-8 text-center text-ink-soft">{canEdit ? "No tasks yet. Use Add rows above to start the list." : "No tasks yet."}</td></tr>
+            {mainCount === 0 && !rows.some((r) => r.kind === "row") ? (
+              <tr><td colSpan={COLS} className="px-3 py-8 text-center text-ink-soft">{canEdit ? "No tasks yet. Type the first task in New task above." : "No tasks yet."}</td></tr>
             ) : rows.map((r) => {
-              if (r.kind === "phase") {
+              if (r.kind === "heading") {
                 return (
-                  <tr key={r.key} data-testid="tasklist-phase" data-phase={r.taskId ?? ""} className={`${ROW} bg-[#dfe8e0]`}>
-                    <td colSpan={3} className="border border-line px-2.5 py-1.5 font-semibold text-ink">
-                      <div className="flex items-center gap-2">
-                        <span>{r.label}</span><span className="text-xs font-normal text-ink-soft">{r.count} {r.count === 1 ? "task" : "tasks"}</span>
-                      </div>
-                    </td>
-                    {/* the phase is a task too: its deadline sits in the Deadline column */}
-                    <td className="border border-line px-2 py-1 text-center text-[13px] font-semibold text-ink" data-testid="phase-deadline">
-                      {canDeadline && r.taskId ? (
-                        <DateCell value={dhakaDateOf(r.due)} label={`Deadline of ${r.label}`} col="phase-deadline"
-                          onSave={async (d) => ({ ok: await save(() => setTasklistDeadline({ task_id: r.taskId!, day: d, project_id: projectId })) })} />
-                      ) : sheetDay(r.due)}
-                    </td>
-                    <td colSpan={COLS - 4} className="border border-line px-2.5 py-1.5 text-right">
-                      {canEdit ? (
-                        <button type="button" data-testid="phase-add-row" disabled={adding} onClick={() => void addRows(1, r.taskId, "General")}
-                          className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-xs font-semibold text-steel hover:bg-white/60">
-                          <Plus size={13} />Add row
-                        </button>
-                      ) : null}
+                  <tr key={r.key} data-testid="tasklist-heading" className={`${ROW} bg-[#dfe8e0]`}>
+                    <td colSpan={COLS} className="border border-line px-2.5 py-1.5 font-semibold text-ink">
+                      <span>{r.label}</span><span className="ml-2 text-xs font-normal text-ink-soft">{r.count} {r.count === 1 ? "row" : "rows"} · kept as they were; not part of Responsibilities</span>
                     </td>
                   </tr>
                 );
               }
+              if (r.kind === "add-subtask") {
+                return <AddSubtaskLine key={r.key} parent={r.parent} no={r.no} cell={cell} onAdd={(title, cat) => addTask(title, r.parent, cat)} />;
+              }
               if (r.kind === "row") {
                 const x = r.row;
                 return <SheetLine key={r.key} row={x} projectId={projectId} people={people} extra={people_(x.id)}
-                  canEdit={canEdit} save={save} autoFocus={focusRow === x.id} cell={cell}
+                  canEdit={canEdit} save={save} cell={cell}
                   ops={peopleOps(x.id, (u) => addTasklistRowAssignee({ row_id: x.id, user_id: u, project_id: projectId }),
                     (u) => removeTasklistRowAssignee({ row_id: x.id, user_id: u, project_id: projectId }))} />;
               }
               const t = r.task;
-              return <TaskLine key={r.key} no={r.no} task={t} projectId={projectId} people={people} extra={people_(t.id)}
-                comment={commentOf(t.id)} category={categoryOf(t.id)} canEdit={canEdit} canDeadline={canDeadline} save={save} cell={cell}
+              return <TaskLine key={r.key} no={r.no} level={r.level} task={t} projectId={projectId} people={people} extra={people_(t.id)}
+                comment={commentOf(t.id)} category={categoryOf(t.id)} canEdit={canEdit} canDeadline={canDeadline} canAllocate={canEdit && (manages || !t.contribution_locked)}
+                save={save} onAllocation={(v) => saveAllocation(t.id, v)} cell={cell}
                 ops={peopleOps(t.id, (u) => addTaskAssignee({ task_id: t.id, user_id: u, project_id: projectId }),
                   (u) => removeTaskAssignee({ task_id: t.id, user_id: u, project_id: projectId }))} />;
             })}
@@ -417,27 +408,31 @@ export function Tasklist({ projectId, projectName, data, people, canEdit, archiv
 
 type PeopleOps = { onAdd: (userId: string) => void; onRemove: (userId: string) => void };
 
-/** A real task of the project: name, people, status, comment and priority; its phase is its place in the task tree. */
-function TaskLine({ no, task: t, projectId, people, extra, comment, category, canEdit, canDeadline, save, cell, ops }: {
-  no: string; task: TasklistTask; projectId: string; people: Person[]; extra: Person[]; comment: string; category: Category;
-  canEdit: boolean; canDeadline: boolean; save: Save; cell: string; ops: PeopleOps;
+/**
+ * A task of the project: a main task (parent row, bold) or a subtask (indented under it). Name, people, status,
+ * allocation (a main task among the project's main tasks; a subtask among its task's subtasks), comment, priority.
+ */
+function TaskLine({ no, level, task: t, projectId, people, extra, comment, category, canEdit, canDeadline, canAllocate, save, onAllocation, cell, ops }: {
+  no: string; level: 0 | 1; task: TasklistTask; projectId: string; people: Person[]; extra: Person[]; comment: string; category: Category;
+  canEdit: boolean; canDeadline: boolean; canAllocate: boolean; save: Save; onAllocation: (v: number | null) => Promise<ActionResult>; cell: string; ops: PeopleOps;
 }) {
-  const editCells = canEdit;
+  const owner: Person = { id: t.assigned_to, name: t.assignee_name ?? "Unassigned" };
+  const main = level === 0;
   const done = t.status === "Completed";
   const overdue = !done && Boolean(t.due) && new Date(t.due!) < new Date();
-  const owner: Person = { id: t.assigned_to, name: t.assignee_name ?? "Unassigned" };
   const patch = (p: TasklistTaskPatch) => save(() => updateTasklistTask({ task_id: t.id, project_id: projectId, patch: p }),
     Object.fromEntries(Object.entries(p).map(([k, v]) => [`t:${t.id}:${k}`, v])));
   return (
-    <tr data-testid="tasklist-row" data-task={t.id} className={`${ROW} hover:bg-paper/60`}>
+    <tr data-testid="tasklist-row" data-task={t.id} data-level={level} className={`${ROW} ${main ? "bg-[#eef3ee] font-semibold" : "hover:bg-paper/60"}`}>
       <td className={cell}>
-        <div className="flex items-start gap-1">
+        <div className={`flex items-start gap-1 ${main ? "" : "pl-5"}`}>
+          {main ? null : <CornerDownRight size={13} aria-hidden className="mt-1.5 shrink-0 text-ink-faint" />}
           <span className={NO_SLOT} data-testid="row-no">{no}.</span>
-          {editCells ? (
+          {canEdit ? (
             <CellText value={t.title} label={`Name of ${t.code}`} maxLength={300} required testId="task-title"
               onSave={(v) => patch({ title: v })} />
           ) : <span className="min-w-0 flex-1 px-1.5 pt-1 text-[13px]" data-testid="task-title-text">{t.title}</span>}
-          {editCells ? (
+          {canEdit ? (
             <CategorySelect value={category} label={`Category of ${t.title}`}
               onChange={(v) => void save(() => saveTasklistCategory({ task_id: t.id, category: v, project_id: projectId }), { [`g:${t.id}`]: v })} />
           ) : <CategoryPill value={category} />}
@@ -447,38 +442,110 @@ function TaskLine({ no, task: t, projectId, people, extra, comment, category, ca
           </span>
         </div>
       </td>
-      <td className={cell}>
-        <PeopleCell name={t.title} owner={owner} extra={extra} people={people} editable={editCells} onAdd={ops.onAdd} onRemove={ops.onRemove} />
+      <td className={`${cell} font-normal`}>
+        <PeopleCell name={t.title} owner={owner} extra={extra} people={people} editable={canEdit} onAdd={ops.onAdd} onRemove={ops.onRemove} />
       </td>
-      <td className={`${cell} text-center`}>
+      <td className={`${cell} text-center font-normal`}>
         {canEdit ? <StatusSelect value={t.status} label={`Status of ${t.title}`} onChange={(v) => void patch({ status: v as Status })} />
           : <Pill tone={STATUS_TONE[t.status]}>{tasklistStatus(t.status)}</Pill>}
       </td>
-      {/* Deadline: the task's one stored deadline, the same value as End Date in Responsibilities */}
-      <td className={`${cell} text-center`} data-testid="tasklist-deadline">
+      {/* Deadline: the task's one stored deadline, the same value as Deadline in Responsibilities */}
+      <td className={`${cell} text-center font-normal`} data-testid="tasklist-deadline">
         {canDeadline && !done ? (
-          <DateCell value={dhakaDateOf(t.due)} label={`Deadline of ${t.title}`} col="deadline" overdue={overdue}
+          <DateCell value={dhakaDateOf(t.due)} label={`Deadline of ${t.title}`} col={main ? "deadline" : "sub-deadline"} overdue={overdue}
             onSave={async (d) => ({ ok: await save(() => setTasklistDeadline({ task_id: t.id, day: d, project_id: projectId })) })} />
         ) : <span className={`text-[13px] font-medium ${overdue ? "text-signal-red" : ""}`} title={overdue ? "Past the deadline" : undefined}>{sheetDay(t.due) || "-"}</span>}
       </td>
-      <td className={cell}>
+      {/* Allocation: a main task relative to the project's other main tasks; a subtask relative to its siblings */}
+      <td className={`${cell} text-center font-normal`} data-testid="tasklist-allocation" title={main ? "Share of the project" : "Share of its main task"}>
+        <AllocationCell value={t.contribution_pct ?? null} share={t.share ?? null} label={t.code} editable={canAllocate} locked={t.contribution_locked}
+          small={!main} onSave={onAllocation} col={main ? "allocation" : "sub-allocation"} />
+      </td>
+      <td className={`${cell} font-normal`}>
         {canEdit ? (
           <CellText value={comment} label={`Comment on ${t.title}`} placeholder="-" maxLength={500} testId="task-comment"
             onSave={(v) => save(() => saveTasklistComment({ task_id: t.id, body: v, project_id: projectId }), { [`c:${t.id}`]: v })} />
         ) : <span className="text-[13px]">{comment || "-"}</span>}
       </td>
-      <td className={`${cell} text-center`}>
-        {editCells ? <PrioritySelect value={t.priority} label={`Priority of ${t.title}`} onChange={(v) => void patch({ priority: v })} />
+      <td className={`${cell} text-center font-normal`}>
+        {canEdit ? <PrioritySelect value={t.priority} label={`Priority of ${t.title}`} onChange={(v) => void patch({ priority: v })} />
           : <PriorityBadge priority={t.priority} className="min-w-[6rem]" />}
       </td>
     </tr>
   );
 }
 
-/** A row added on the Tasklist: every cell editable, including its phase; removable while it was never filled in. */
-function SheetLine({ row: x, projectId, people, extra, canEdit, save, autoFocus, cell, ops }: {
+/** Type a name and press Enter (or Add): a new task or subtask is created at once; the field stays for the next one. */
+function useNameInput(onAdd: (title: string, cat: Category) => Promise<boolean>) {
+  const [title, setTitle] = useState("");
+  const [cat, setCat] = useState<Category>("General");
+  const [busy, setBusy] = useState(false);
+  const ref = useRef<HTMLInputElement>(null);
+  async function add() {
+    const t = title.trim();
+    if (!t || busy) return;
+    setBusy(true);
+    const ok = await onAdd(t, cat);
+    setBusy(false);
+    if (ok) { setTitle(""); requestAnimationFrame(() => ref.current?.focus()); }
+  }
+  const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "Enter") { e.preventDefault(); if (!e.ctrlKey && !e.metaKey && !e.altKey) void add(); }
+    if (e.key === "Escape") { e.preventDefault(); setTitle(""); e.currentTarget.blur(); }
+  };
+  return { title, setTitle, cat, setCat, busy, ref, add, onKeyDown };
+}
+
+/** New main task (top of the Tasklist): name, General / Urgent, Add. */
+function NewTaskForm({ onAdd }: { onAdd: (title: string, cat: Category) => Promise<boolean> }) {
+  const f = useNameInput(onAdd);
+  return (
+    <form data-testid="new-task-form" className="flex flex-wrap items-center gap-1.5 rounded-lg border border-line bg-panel px-2 py-1"
+      onSubmit={(e) => { e.preventDefault(); void f.add(); }}>
+      <span className="text-sm font-semibold text-ink">New task</span>
+      <input ref={f.ref} value={f.title} onChange={(e) => f.setTitle(e.target.value)} onKeyDown={f.onKeyDown} maxLength={300} disabled={f.busy}
+        placeholder="Type a main task and press Enter…" aria-label="New task name" data-testid="tasklist-new-task"
+        className="h-8 w-64 rounded border border-line bg-panel px-1.5 text-sm placeholder:text-ink-faint focus:border-steel focus:outline-none" />
+      <select aria-label="Category of the new task" value={f.cat} onChange={(e) => f.setCat(e.target.value as Category)} className="h-8 rounded border border-line bg-panel px-1 text-sm">
+        {CATEGORIES.map((c) => <option key={c} value={c}>{categoryLabel(c)}</option>)}
+      </select>
+      <Button size="sm" type="submit" pending={f.busy} disabled={!f.title.trim()} data-testid="tasklist-add-task"><Plus size={15} className="mr-1" />Add task</Button>
+    </form>
+  );
+}
+
+/** "+ Add subtask" under a main task: the new subtask goes straight in as a row of that task. */
+function AddSubtaskLine({ parent, no, cell, onAdd }: { parent: TasklistTask; no: string; cell: string; onAdd: (title: string, cat: Category) => Promise<boolean> }) {
+  const f = useNameInput(onAdd);
+  return (
+    <tr data-testid="tasklist-add-subtask" data-parent={parent.id} className={ROW}>
+      <td colSpan={COLS} className={cell}>
+        <div className="flex items-center gap-1.5 pl-5">
+          <Plus size={13} aria-hidden className="shrink-0 text-ink-faint" />
+          <input ref={f.ref} value={f.title} onChange={(e) => f.setTitle(e.target.value)} onKeyDown={f.onKeyDown} maxLength={300} disabled={f.busy}
+            placeholder={`+ Add subtask under ${no}. ${parent.title}…`} aria-label={`New subtask of ${parent.code}`} data-testid="tasklist-subtask-input"
+            className="h-7 w-[26rem] max-w-full rounded border border-dashed border-line bg-transparent px-1.5 text-[13px] placeholder:text-ink-faint focus:border-steel focus:bg-[#fffdf3] focus:outline-none" />
+          {f.title.trim() ? (
+            <>
+              <select aria-label="Category of the new subtask" value={f.cat} onChange={(e) => f.setCat(e.target.value as Category)} className="h-7 rounded border border-line bg-panel px-1 text-xs">
+                {CATEGORIES.map((c) => <option key={c} value={c}>{categoryLabel(c)}</option>)}
+              </select>
+              <Button size="sm" type="button" pending={f.busy} onClick={() => void f.add()} data-testid="tasklist-add-subtask-button">Add</Button>
+            </>
+          ) : null}
+        </div>
+      </td>
+    </tr>
+  );
+}
+
+/**
+ * An earlier Tasklist row (added before tasks were shared; not a task, so not in Responsibilities): every cell
+ * editable as before; removable while it was never filled in. It has no allocation.
+ */
+function SheetLine({ row: x, projectId, people, extra, canEdit, save, cell, ops }: {
   row: SheetRow; projectId: string; people: Person[]; extra: Person[];
-  canEdit: boolean; save: Save; autoFocus: boolean; cell: string; ops: PeopleOps;
+  canEdit: boolean; save: Save; cell: string; ops: PeopleOps;
 }) {
   const label = x.title || "new row";
   const key = (k: string) => (k === "phase_task_id" ? `r:${x.id}:phase` : `r:${x.id}:${k}`);
@@ -486,14 +553,14 @@ function SheetLine({ row: x, projectId, people, extra, canEdit, save, autoFocus,
     Object.fromEntries(Object.entries(p).map(([k, v]) => [key(k), v])));
   const blank = !x.title && !x.comment && !extra.length;
   return (
-    <tr data-testid="tasklist-sheet-row" data-row={x.id} className={`${ROW} hover:bg-paper/60`}>
+    <tr data-testid="tasklist-sheet-row" data-row={x.id} className={`${ROW} hover:bg-paper/60`} title="Earlier Tasklist row (not a task)">
       <td className={cell}>
-        <div className="flex items-start gap-1">
-          {/* an added row has no task number: the slot stays so its name lines up with the tasks' names */}
+        <div className="flex items-start gap-1 pl-5">
+          {/* an earlier row has no task number: the slot stays so its name lines up with the tasks' names */}
           <span className={NO_SLOT} aria-hidden data-testid="row-no" />
           {canEdit ? (
             <>
-              <CellText value={x.title} label={`Name of ${label}`} placeholder="Type a task name…" maxLength={300} autoFocus={autoFocus} testId="row-title"
+              <CellText value={x.title} label={`Name of ${label}`} placeholder="Type a name…" maxLength={300} testId="row-title"
                 onSave={(v) => patch({ title: v })} />
               <CategorySelect value={x.category} label={`Category of ${label}`} onChange={(v) => void patch({ category: v })} />
             </>
@@ -514,8 +581,10 @@ function SheetLine({ row: x, projectId, people, extra, canEdit, save, autoFocus,
         {canEdit ? <StatusSelect value={x.status} label={`Status of ${label}`} onChange={(v) => void patch({ status: v as Status })} />
           : <Pill tone={STATUS_TONE[x.status]}>{tasklistStatus(x.status)}</Pill>}
       </td>
-      {/* an added row is a sheet line, not a task: it has no deadline */}
+      {/* an earlier row is a sheet line, not a task: it has no deadline and no allocation */}
       <td className={`${cell} text-center`} data-testid="tasklist-deadline"><span className="text-[13px] text-ink-faint">-</span></td>
+      {/* an earlier row is a sheet line, not a task: it has no allocation */}
+      <td className={`${cell} text-center`} data-testid="tasklist-allocation"><span className="text-[13px] text-ink-faint">-</span></td>
       <td className={cell}>
         {canEdit ? (
           <CellText value={x.comment} label={`Comment on ${label}`} placeholder="-" maxLength={500} testId="row-comment"

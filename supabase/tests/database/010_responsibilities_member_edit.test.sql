@@ -6,7 +6,7 @@
 -- =============================================================================
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(26);
+select plan(27);
 
 create or replace function pg_temp.act_as(p_uid uuid) returns void language plpgsql as $$
 begin
@@ -84,10 +84,13 @@ select pg_temp.act_as('11111111-0000-0000-0000-000000000015');
 select throws_ok($$select public.member_update_task('bbbbbbbb-0000-0000-0000-000000000102', '{"title":"x"}')$$, 'P0002', null,
           'someone outside the project cannot edit it (not even visible)');
 
--- ===================================================================== F. Tasklist: every member edits the Deadline
+-- ===================================================================== F. Tasklist deadlines: managers only (migration 37; was every member, migration 32)
 select pg_temp.act_as('11111111-0000-0000-0000-000000000012');   -- imam, engineer; P02-T01 is araf's task
+select throws_ok($$select public.tasklist_set_deadline('bbbbbbbb-0000-0000-0000-000000000201', date '2026-12-23')$$, '42501', null,
+          'Tasklist: an engineer member cannot set a Deadline (migration 37)');
+select pg_temp.act_as('11111111-0000-0000-0000-000000000003');   -- abrar, PM of P02
 select lives_ok($$select public.tasklist_set_deadline('bbbbbbbb-0000-0000-0000-000000000201', date '2026-12-23')$$,
-          'Tasklist: an engineer member sets the Deadline of any task of the project');
+          'Tasklist: the PM sets the Deadline');
 select pg_temp.sys();
 select is((select (effective_due_at at time zone 'Asia/Dhaka')::date from public.tasks where id = 'bbbbbbbb-0000-0000-0000-000000000201'),
           date '2026-12-23', '…stored as the task''s one deadline (the End Date of Responsibilities)');

@@ -138,7 +138,7 @@ function DayRow({ g, rowAction, dayAction, remarks, remarkContext }: {
   const task = (p: DailyRow) => (
     <div className="text-left">
       {p.mainTask.map((m, i) => (
-        <div key={i} data-testid="daily-entry" className={cn("font-semibold", i > 0 && (p.entries ? "mt-2 border-t border-dotted border-current/30 pt-2" : "mt-1.5"))}>{m.label}{m.sub ? <span className="block text-xs font-medium opacity-80">{m.sub}</span> : null}
+        <div key={i} data-testid="daily-entry" data-task={m.taskId} className={cn("font-semibold", i > 0 && (p.entries ? "mt-2 border-t border-dotted border-current/30 pt-2" : "mt-1.5"))}>{m.label}{m.sub ? <span className="block text-xs font-medium opacity-80">{m.sub}</span> : null}
           {/* an entry of a multi-entry report: its hours, completion and own work text */}
           {entryFacts(m) ? <span data-testid="entry-facts" className="block text-[11px] font-medium opacity-70">{entryFacts(m)}</span> : null}
           {m.work ? <span data-testid="entry-work" className="mt-0.5 block font-normal">{p.reportId ? <Link href={`/daily-reports/${p.reportId}`} className="hover:text-steel hover:underline">{m.work}</Link> : m.work}</span> : null}

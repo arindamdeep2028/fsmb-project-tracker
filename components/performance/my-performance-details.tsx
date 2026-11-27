@@ -1,10 +1,11 @@
 "use client";
 import * as React from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Badge, EmptyState, Table } from "@/components/ui/misc";
 import { breachLabel, scoreBand, type Signal } from "@/lib/labels";
-import { expectedCount, isLate, scoreBreakdown, type PerformanceLog, type PerformanceMetric, type PerformanceRecords, type PerformanceSummary, type PerformanceTask } from "@/lib/my-performance";
+import { expectedCount, isLate, logHref, planRowHref, scoreBreakdown, taskHref, type PerformanceLog, type PerformanceMetric, type PerformanceRecords, type PerformanceSummary, type PerformanceTask } from "@/lib/my-performance";
 import { fmt, fmtDate } from "@/lib/time";
 import { cn, pct } from "@/lib/utils";
 
@@ -12,6 +13,9 @@ import { cn, pct } from "@/lib/utils";
  * My Performance click-through. Every figure on the page opens the records it counts, for the window the page
  * shows. Records arrive from the server already limited to the signed-in user (and to what RLS lets them read);
  * this component only presents them — the figures themselves still come from my_performance.
+ *
+ * Every record opens where it came from (lib/my-performance taskHref / logHref): the whole row is a link to it, and
+ * its project name opens the project's Responsibilities with that task highlighted.
  *
  * Also used by an Admin for one person (/performance/<id>): `person` is then that person's name, and the dialog
  * text speaks about them instead of "you". Without `person` every text is the My Performance text.
@@ -146,16 +150,33 @@ function HiddenNote({ count, person }: { count: number; person?: string }) {
 
 const statusSignal = (s: string): Signal => (s === "Completed" ? "done" : s === "Blocked" ? "red" : "neutral");
 
-function TaskName({ t }: { t: PerformanceTask }) {
+function TaskName({ t, href }: { t: PerformanceTask; href: string }) {
   return (
-    <Link href={`/projects/${t.project_id}/tasks/${t.id}`} className="hover:text-steel hover:underline">
+    <Link href={href} className="hover:text-steel hover:underline" data-testid="perf-record-link">
       <span className="font-mono text-xs text-ink-soft">{t.code}</span> <span className="font-medium">{t.title}</span>
     </Link>
   );
 }
-function ProjectName({ code, name }: { code: string | null; name?: string | null }) {
+/** The project: opens its Responsibilities sheet with the record's task highlighted. */
+function ProjectName({ code, name, projectId, taskId }: { code: string | null; name?: string | null; projectId: string | null; taskId: string | null }) {
   if (!code && !name) return <span className="text-ink-faint">—</span>;
-  return <span className="whitespace-nowrap" title={name ?? undefined}>{code ?? name}</span>;
+  if (!projectId) return <span className="whitespace-nowrap" title={name ?? undefined}>{code ?? name}</span>;
+  return (
+    <Link href={planRowHref(projectId, taskId)} className="whitespace-nowrap hover:text-steel hover:underline" data-testid="perf-project-link"
+      title={`${name ? `${name}: ` : ""}open in Responsibilities`}>{code ?? name}</Link>
+  );
+}
+
+/** A record row: a click anywhere on it opens its source (links inside keep their own target; keyboard: the links). */
+function RecordRow({ href, children }: { href: string | null; children: React.ReactNode }) {
+  const router = useRouter();
+  return (
+    <tr data-testid="perf-record" data-href={href ?? undefined}
+      className={cn(href && "cursor-pointer hover:bg-steel-wash/60")}
+      onClick={(e) => { if (href && !(e.target as HTMLElement).closest("a, button")) router.push(href); }}>
+      {children}
+    </tr>
+  );
 }
 
 /** "2 d 3 h" after the deadline. */
@@ -182,9 +203,10 @@ function TaskRecords({ kind, rows }: { kind: "assigned" | "completed" | "ontime"
       </thead>
       <tbody>
         {rows.map((t) => (
-          <tr key={t.id}>
-            <td><TaskName t={t} /></td>
-            <td><ProjectName code={t.project_code} name={t.project_name} /></td>
+          // a completed record opens its task with the deadline and completion highlighted
+          <RecordRow key={t.id} href={taskHref(t, done ? "deadline" : undefined)}>
+            <td><TaskName t={t} href={taskHref(t, done ? "deadline" : undefined)} /></td>
+            <td><ProjectName code={t.project_code} name={t.project_name} projectId={t.project_id} taskId={t.id} /></td>
             {done ? null : <td className="whitespace-nowrap">{fmt(t.assigned_on, "dd MMM yyyy")}</td>}
             <td className="whitespace-nowrap">{fmt(t.effective_due_at, "dd MMM yyyy, HH:mm")}</td>
             {done ? <td className="whitespace-nowrap">{fmt(t.completed_on, "dd MMM yyyy, HH:mm")}</td> : null}
@@ -193,7 +215,7 @@ function TaskRecords({ kind, rows }: { kind: "assigned" | "completed" | "ontime"
               ? (isLate(t) ? <Badge signal="red">Late</Badge> : <Badge signal="green">On time</Badge>)
               : <Badge signal={statusSignal(t.status)}>{t.status}</Badge>}</td>
             {done ? null : <td className="text-right tabular-nums">{pct(t.progress_pct)}</td>}
-          </tr>
+          </RecordRow>
         ))}
       </tbody>
     </Table>
@@ -211,22 +233,27 @@ function LogRecords({ kind, rows }: { kind: "red" | "daily"; rows: PerformanceLo
         </tr>
       </thead>
       <tbody>
-        {rows.map((l) => (
-          <tr key={l.id}>
-            <td className="whitespace-nowrap">{fmt(l.ts, "dd MMM yyyy, HH:mm")}</td>
-            <td><ProjectName code={l.project_code} /></td>
-            <td>
-              {l.task_code || l.task_title ? (
-                <>
-                  {l.task_code ? <span className="font-mono text-xs text-ink-soft">{l.task_code}</span> : null}
-                  {l.task_title ? <> <span className="font-medium">{l.task_title}</span></> : null}
-                </>
-              ) : <span className="text-ink-faint">—</span>}
-            </td>
-            {kind === "red" ? <td>{l.reason_code ? <Badge signal="red">{breachLabel[l.reason_code]}</Badge> : "—"}</td> : null}
-            <td className="text-ink-soft">{l.details ?? ""}</td>
-          </tr>
-        ))}
+        {rows.map((l) => {
+          const href = logHref(l);
+          const label = l.task_code || l.task_title ? (
+            <>
+              {l.task_code ? <span className="font-mono text-xs text-ink-soft">{l.task_code}</span> : null}
+              {l.task_title ? <> <span className="font-medium">{l.task_title}</span></> : null}
+            </>
+          ) : null;
+          return (
+            <RecordRow key={l.id} href={href}>
+              <td className="whitespace-nowrap">{fmt(l.ts, "dd MMM yyyy, HH:mm")}</td>
+              <td><ProjectName code={l.project_code} projectId={l.project_id} taskId={l.task_id} /></td>
+              <td>
+                {label && href ? <Link href={href} className="hover:text-steel hover:underline" data-testid="perf-record-link">{label}</Link>
+                  : label ?? (href ? <Link href={href} className="text-steel hover:underline" data-testid="perf-record-link">Open</Link> : <span className="text-ink-faint">—</span>)}
+              </td>
+              {kind === "red" ? <td>{l.reason_code ? <Badge signal="red">{breachLabel[l.reason_code]}</Badge> : "—"}</td> : null}
+              <td className="text-ink-soft">{l.details ?? ""}</td>
+            </RecordRow>
+          );
+        })}
       </tbody>
     </Table>
   );
@@ -236,7 +263,24 @@ function LogRecords({ kind, rows }: { kind: "red" | "daily"; rows: PerformanceLo
 function ScoreDetails({ summary: s, records, weights, person }: { summary: PerformanceSummary; records: PerformanceRecords; weights: { onTime: number; clean: number }; person?: string }) {
   const b = scoreBreakdown(s, weights);
   if (s.score == null || !b) {
-    return <EmptyState title="No score for these dates">The score is calculated once {person ? `${person} completes` : "you complete"} at least one task in the selected dates.</EmptyState>;
+    // no score yet: the records already recorded for these dates (each opens where it came from)
+    return (
+      <div className="space-y-5">
+        <EmptyState title="No score for these dates">The score is calculated once {person ? `${person} completes` : "you complete"} at least one task in the selected dates.</EmptyState>
+        {records.assigned.length ? (
+          <div>
+            <h3 className="mb-2 text-[15px] font-semibold">Tasks assigned ({records.assigned.length})</h3>
+            <TaskRecords kind="assigned" rows={records.assigned} />
+          </div>
+        ) : null}
+        {records.red.length ? (
+          <div>
+            <h3 className="mb-2 text-[15px] font-semibold">Red marks ({records.red.length})</h3>
+            <LogRecords kind="red" rows={records.red} />
+          </div>
+        ) : null}
+      </div>
+    );
   }
   const one = (x: number) => x.toFixed(1);
   const completed = emptyText("completed", person), red = emptyText("red", person);

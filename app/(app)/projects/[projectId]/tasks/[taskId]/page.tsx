@@ -13,9 +13,17 @@ import { fmt, fmtDay } from "@/lib/time";
 import { taskRowFiles } from "@/lib/data/reports";
 import { TaskFiles } from "@/components/reports/daily-log-table";
 import { pct } from "@/lib/utils";
+import { breachLabel } from "@/lib/labels";
+import { isIsoDate } from "@/lib/my-performance";
 
-export default async function TaskPage({ params }: { params: Promise<{ projectId: string; taskId: string }> }) {
+export default async function TaskPage({ params, searchParams }: {
+  params: Promise<{ projectId: string; taskId: string }>;
+  /** opened from a My Performance red mark: which mark (reason) and its day, named at the top of the page */
+  searchParams: Promise<{ mark?: string; on?: string }>;
+}) {
   const { projectId, taskId } = await params;
+  const sp = await searchParams;
+  const mark = sp.mark && sp.mark in breachLabel ? breachLabel[sp.mark as keyof typeof breachLabel] : null;
   const { s, manages } = await projectContext(projectId);
   const d = await getTaskDetail(taskId);
   if (!d || d.task.project_id !== projectId) notFound();
@@ -43,6 +51,11 @@ export default async function TaskPage({ params }: { params: Promise<{ projectId
         <section className={`rail rounded-lg border border-line bg-panel py-4 pl-6 pr-4 rail-${red ? "red" : "neutral"}`}>
           {parent ? <Link href={`/projects/${projectId}/tasks/${parent.id}`} className="text-sm text-steel hover:underline">{parent.code} {parent.title}</Link> : null}
           <h2 className="text-xl font-semibold"><span className="text-ink-soft">{t.code}</span> {t.title}</h2>
+          {mark ? (
+            <p data-testid="perf-red-mark" className="mt-2 rounded-md border border-signal-red/40 bg-signal-red/5 px-3 py-2 text-sm text-signal-red">
+              Red mark{sp.on && isIsoDate(sp.on) ? ` on ${fmtDay(sp.on)}` : ""}: <strong>{mark}</strong>
+            </p>
+          ) : null}
           <div className="mt-2 flex flex-wrap gap-2">
             <Badge>{t.status}</Badge>
             <PriorityBadge priority={t.priority} />
@@ -76,6 +89,7 @@ export default async function TaskPage({ params }: { params: Promise<{ projectId
       </div>
 
       <div className="space-y-6">
+        <div data-focus="deadline">
         <Section title="Progress and deadline">
           <div className="mb-3 flex items-center gap-3"><Meter value={progress} label="Task progress" /><span className="text-lg font-semibold">{pct(progress)}</span></div>
           {!isLeaf ? <p className="mb-3 text-sm text-ink-soft">Calculated from subtasks.</p> : null}
@@ -93,6 +107,7 @@ export default async function TaskPage({ params }: { params: Promise<{ projectId
             <dt className="text-ink-soft">Share</dt><dd>{pct(d.rollup?.effective_weight, 1)}{t.contribution_pct == null ? " (equal share)" : ""}</dd>
           </dl>
         </Section>
+        </div>
         {d.extensions.length ? (
           <Section title="Extensions">
             <ul className="space-y-2 text-sm">
@@ -100,6 +115,7 @@ export default async function TaskPage({ params }: { params: Promise<{ projectId
             </ul>
           </Section>
         ) : null}
+        <div data-focus="mentions">
         <Section title="Daily report mentions">
           {d.items.length ? (
             <ul className="space-y-2 text-sm">
@@ -111,6 +127,7 @@ export default async function TaskPage({ params }: { params: Promise<{ projectId
             </ul>
           ) : <p className="text-sm text-ink-soft">Not in any daily report yet.</p>}
         </Section>
+        </div>
         <Section title="Change history">
           {d.history.length ? (
             <Table>

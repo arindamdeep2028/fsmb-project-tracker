@@ -10,6 +10,8 @@ export type TasklistTask = {
   id: string; code: string; title: string; parent_id: string | null; status: string; priority: string;
   assigned_to: string; assignee_name: string | null; created_by: string; contribution_locked: boolean;
   is_leaf: boolean; children: TasklistTask[];
+  /** the task's start date (assigned_on: the same value as Responsibilities' Start Date) */
+  start?: string | null;
   /** the task's deadline (effective_due_at: the same value as Responsibilities' Deadline) */
   due?: string | null;
   /** the allocation set on the task (contribution_pct; null = automatic) and its calculated share among its siblings (0–1) */

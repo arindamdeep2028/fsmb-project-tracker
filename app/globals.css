@@ -55,3 +55,11 @@ body { font-variant-numeric: tabular-nums; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* The record a link was opened for (components/ui/url-highlight.tsx): the Forest Green theme's gold mark. */
+[data-highlighted="true"] {
+  outline: 3px solid #e9c46a;
+  outline-offset: 2px;
+  background-color: #fff8e1;
+  scroll-margin: 6rem;
+}

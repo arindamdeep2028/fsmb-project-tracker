@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { classifyRecords, dhakaDayStart, expectedCount, isIsoDate, isLate, nextDay, scoreBreakdown, type PerformanceLog, type PerformanceSummary, type PerformanceTask } from "@/lib/my-performance";
+import { classifyRecords, dailyLogReportDate, dhakaDayStart, expectedCount, isIsoDate, isLate, logHref, nextDay, planRowHref, scoreBreakdown, taskHref, type PerformanceLog, type PerformanceSummary, type PerformanceTask } from "@/lib/my-performance";
 
 const task = (over: Partial<PerformanceTask> = {}): PerformanceTask => ({
   id: "t1", code: "T-1", title: "Task", type: "Task", status: "In progress", progress_pct: 40,
@@ -99,5 +99,36 @@ describe("score breakdown (display only) reproduces the database's score", () =>
   });
   it("no completed tasks → no score, no breakdown", () => {
     expect(scoreBreakdown({ assigned: 4, completed: 0, late: 0, on_time_pct: null, red_events: 1, daily_updates: 0, score: null }, W2)).toBeNull();
+  });
+});
+
+describe("every My Performance record opens where it came from", () => {
+  it("a task record opens its task (completed ones with the deadline part highlighted)", () => {
+    expect(taskHref(task())).toBe("/projects/p1/tasks/t1");
+    expect(taskHref(task(), "deadline")).toBe("/projects/p1/tasks/t1?focus=deadline");
+  });
+  it("a project name opens Responsibilities with the task's row highlighted", () => {
+    expect(planRowHref("p1", "t1")).toBe("/projects/p1/tasks?highlight=t1");
+    expect(planRowHref("p1", null)).toBe("/projects/p1/tasks");
+  });
+  it("a red mark opens its task, naming the mark and highlighting the part it is about", () => {
+    const u = (h: string | null) => new URL(h!, "http://x");
+    const plan = u(logHref(log({ action: "Red mark", reason_code: "plan_missing", log_date: "2026-10-07" })));
+    expect(plan.pathname).toBe("/projects/p1/tasks/t1");
+    expect(Object.fromEntries(plan.searchParams)).toEqual({ focus: "deadline", mark: "plan_missing", on: "2026-10-07" });
+    expect(u(logHref(log({ action: "Red mark", reason_code: "daily_update_missing" }))).searchParams.get("focus")).toBe("mentions");
+    expect(u(logHref(log({ action: "Red mark", reason_code: "exec_overdue" }))).searchParams.get("focus")).toBe("deadline");
+    expect(logHref(log({ action: "Red mark", reason_code: "plan_missing", task_id: null }))).toBe("/projects/p1");
+    expect(logHref(log({ action: "Red mark", project_id: null, task_id: null }))).toBeNull();
+  });
+  it("a daily update opens its daily report with the task's entry highlighted (or the task's report mentions)", () => {
+    expect(logHref(log({ report_id: "r9" }))).toBe("/daily-reports/r9?highlight=t1");
+    expect(logHref(log({ report_id: null }))).toBe("/projects/p1/tasks/t1?focus=mentions");
+  });
+  it("finds the report day of a daily update entry (its text, the log's year; a December report saved in January)", () => {
+    expect(dailyLogReportDate("Daily report 13-Nov", "2026-11-17")).toBe("2026-11-13");
+    expect(dailyLogReportDate("Daily report 31-Dec", "2027-01-02")).toBe("2026-12-31");
+    expect(dailyLogReportDate("something else", "2026-11-17")).toBeNull();
+    expect(dailyLogReportDate(null, "2026-11-17")).toBeNull();
   });
 });

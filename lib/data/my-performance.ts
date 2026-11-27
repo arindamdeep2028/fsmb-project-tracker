@@ -1,6 +1,6 @@
 import "server-only";
 import { createClient } from "@/lib/supabase/server";
-import { classifyRecords, dhakaDayStart, isIsoDate, nextDay, type PerformanceLog, type PerformanceRecords, type PerformanceTask } from "@/lib/my-performance";
+import { classifyRecords, dailyLogReportDate, dhakaDayStart, isIsoDate, nextDay, type PerformanceLog, type PerformanceRecords, type PerformanceTask } from "@/lib/my-performance";
 
 const PAGE = 1000;   // PostgREST returns at most this many rows per request
 
@@ -58,10 +58,20 @@ export async function myPerformanceRecords(userId: string, from: string, to: str
     for (const t of data ?? []) titles.set(t.id, t.title);
   }
 
+  // the daily report behind each Daily update (own reports; read under RLS like everything here)
+  const reportDay = new Map(logs.rows.filter((l) => l.action === "Daily update").map((l) => [l.id, dailyLogReportDate(l.details, l.log_date ?? "")]));
+  const days = [...new Set([...reportDay.values()].filter((d): d is string => Boolean(d)))];
+  const reportOf = new Map<string, string>();
+  for (let i = 0; i < days.length; i += 100) {
+    const { data } = await supabase.from("daily_reports").select("id, project_id, report_date").eq("user_id", userId).in("report_date", days.slice(i, i + 100));
+    for (const r of data ?? []) reportOf.set(`${r.project_id}|${r.report_date}`, r.id);
+  }
+
   const logRows: PerformanceLog[] = logs.rows.map((l) => ({
     id: l.id, ts: l.ts, log_date: l.log_date ?? "", action: l.action as PerformanceLog["action"],
     project_id: l.project_id, project_code: l.project_code, task_id: l.task_id, task_code: l.task_code,
     task_title: l.task_id ? titles.get(l.task_id) ?? null : null, details: l.details, reason_code: l.reason_code,
+    report_id: reportDay.get(l.id) ? reportOf.get(`${l.project_id}|${reportDay.get(l.id)}`) ?? null : null,
   }));
 
   return { records: classifyRecords(taskRows, logRows, { from, to }), error: tasks.error || logs.error || titleError };

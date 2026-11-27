@@ -24,6 +24,8 @@ export type PerformanceLog = {
   id: number; ts: string; log_date: string; action: "Red mark" | "Daily update";
   project_id: string | null; project_code: string | null; task_id: string | null; task_code: string | null; task_title: string | null;
   details: string | null; reason_code: Enums<"breach_reason"> | null;
+  /** a Daily update: the daily report it came from (when the viewer can read it) */
+  report_id?: string | null;
 };
 /** The figures my_performance returned (the page shows these; the records explain them). */
 export type PerformanceSummary = {
@@ -68,6 +70,48 @@ export function classifyRecords(tasks: PerformanceTask[], logs: PerformanceLog[]
     red: logs.filter((l) => l.action === "Red mark" && inRange(l)).sort(byDesc((l) => l.ts)),
     daily: logs.filter((l) => l.action === "Daily update" && inRange(l)).sort(byDesc((l) => l.ts)),
   };
+}
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+/**
+ * The report date of a Daily update log entry: its text is "Daily report DD-Mon" (the report's day), written when
+ * the entry was saved (log_date, the same day or later). The year is the log's, or the year before when that day
+ * would fall after the log (a December report saved in January).
+ */
+export function dailyLogReportDate(details: string | null, logDate: string): string | null {
+  const m = /Daily report (\d{2})-([A-Z][a-z]{2})/.exec(details ?? "");
+  if (!m || !isIsoDate(logDate)) return null;
+  const mon = MONTHS.indexOf(m[2]);
+  if (mon < 0) return null;
+  let year = Number(logDate.slice(0, 4));
+  const day = (y: number) => `${y}-${String(mon + 1).padStart(2, "0")}-${m[1]}`;
+  if (day(year) > logDate) year -= 1;
+  return isIsoDate(day(year)) ? day(year) : null;
+}
+
+/** Where a My Performance record opens (the place it came from); `focus` / `highlight` mark the part to look at. */
+export function taskHref(t: { project_id: string; id: string }, focus?: "deadline" | "mentions"): string {
+  return `/projects/${t.project_id}/tasks/${t.id}${focus ? `?focus=${focus}` : ""}`;
+}
+/** A task's row on its project's Responsibilities sheet, highlighted. */
+export function planRowHref(projectId: string, taskId: string | null): string {
+  return taskId ? `/projects/${projectId}/tasks?highlight=${taskId}` : `/projects/${projectId}/tasks`;
+}
+const RED_FOCUS: Record<Enums<"breach_reason">, "deadline" | "mentions"> = {
+  plan_missing: "deadline", exec_overdue: "deadline", completed_late: "deadline", daily_update_missing: "mentions",
+};
+/**
+ * A log record's source: a red mark opens its task with the mark named on the page and its part highlighted (the
+ * plan and deadline, or the daily report mentions); a daily update opens its daily report with that task's entry
+ * highlighted (or the task's daily report mentions when the report can't be found). Without a task: the project.
+ */
+export function logHref(l: PerformanceLog): string | null {
+  if (l.action === "Daily update" && l.report_id) return `/daily-reports/${l.report_id}${l.task_id ? `?highlight=${l.task_id}` : ""}`;
+  if (!l.project_id) return null;
+  if (!l.task_id) return `/projects/${l.project_id}`;
+  if (l.action === "Daily update") return taskHref({ project_id: l.project_id, id: l.task_id }, "mentions");
+  const q = new URLSearchParams({ focus: l.reason_code ? RED_FOCUS[l.reason_code] : "deadline", mark: l.reason_code ?? "", on: l.log_date });
+  return `/projects/${l.project_id}/tasks/${l.task_id}?${q}`;
 }
 
 /** How many records the figure counts (from my_performance), to compare with how many the viewer may open. */

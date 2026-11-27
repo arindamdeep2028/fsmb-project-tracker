@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import Link from "next/link";
 import { requireSession } from "@/lib/auth/session";
 import { navFor } from "@/lib/auth/nav";
@@ -8,6 +9,7 @@ import { roleLabel } from "@/lib/labels";
 import { MobileNav, NavLinks } from "@/components/layout/nav-links";
 import { NotificationBell } from "@/components/notifications/bell";
 import { UserMenu } from "@/components/layout/user-menu";
+import { UrlHighlight } from "@/components/ui/url-highlight";
 
 /** Signed-in shell. requireSession re-reads the live profile on every request (Frontend Blueprint §5, layer 2). */
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
@@ -49,6 +51,8 @@ export default async function AppLayout({ children }: { children: React.ReactNod
           </div>
         </header>
         <main className="mx-auto max-w-[88rem] px-4 py-6 md:px-8 md:py-8">{children}</main>
+        {/* ?focus= / ?highlight= on a link (My Performance → the record's source) mark that record on the page */}
+        <Suspense fallback={null}><UrlHighlight /></Suspense>
       </div>
     </div>
   );

@@ -55,7 +55,7 @@ export default async function TasklistPage({ params }: { params: Promise<{ proje
   const toRow = (t: TaskNode): TasklistTask => ({
     id: t.id, code: t.code, title: t.title, parent_id: t.parent_id, status: t.status, priority: t.priority,
     assigned_to: t.assigned_to, assignee_name: t.assignee_name, created_by: t.created_by, contribution_locked: t.contribution_locked,
-    is_leaf: t.is_leaf, children: t.children.map(toRow), due: t.effective_due_at, contribution_pct: t.contribution_pct, share: t.sibling_share,
+    is_leaf: t.is_leaf, children: t.children.map(toRow), start: t.assigned_on, due: t.effective_due_at, contribution_pct: t.contribution_pct, share: t.sibling_share,
   });
   const roots = tree.map(toRow);
   const rows: SheetRow[] = (sheet.data ?? []).map((r) => ({

@@ -183,7 +183,7 @@ describe("daily update steps: task → subtask", () => {
   });
 });
 
-describe("Tasklist Deadline and Allocation columns", () => {
+describe("Tasklist Start Date, Deadline and Allocation columns", () => {
   const t = (id: string, code: string, over: Partial<TasklistTask> = {}): TasklistTask => ({
     id, code, title: id, parent_id: null, status: "In progress", priority: "Normal", assigned_to: "u", assignee_name: "U",
     created_by: "u", contribution_locked: false, is_leaf: true, children: [], contribution_pct: null, share: null, ...over,
@@ -193,6 +193,12 @@ describe("Tasklist Deadline and Allocation columns", () => {
     const rows = tasklistRows([main]);
     expect(rows[0]).toMatchObject({ kind: "task", level: 0, task: { share: 0.4 } });
     expect(rows[1]).toMatchObject({ kind: "task", level: 1, task: { share: 0.5 } });
+  });
+  it("each task and subtask row carries its own start date (assigned_on), shown like Responsibilities' Start Date", () => {
+    const main = t("p", "P01-T01", { start: "2026-11-11T04:00:00Z", is_leaf: false, children: [t("c", "P01-T01a", { parent_id: "p", start: "2026-11-12T20:30:00Z" })] });
+    const rows = tasklistRows([main]);
+    expect(rows[0]).toMatchObject({ kind: "task", task: { start: "2026-11-11T04:00:00Z" } });
+    expect(sheetDay(rows[1].kind === "task" ? rows[1].task.start : null)).toBe("11/13/2026");   // Dhaka day
   });
   it("each task and subtask row carries its own stored deadline (the same value as Responsibilities)", () => {
     const main = t("p", "P01-T01", { due: "2026-12-02T12:00:00Z", is_leaf: false, children: [t("c", "P01-T01a", { parent_id: "p", due: "2026-12-05T12:00:00Z" })] });

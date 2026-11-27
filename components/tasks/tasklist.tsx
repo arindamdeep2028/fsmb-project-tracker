@@ -28,11 +28,12 @@ type Save = (fn: () => Promise<ActionResult>, show?: Record<string, unknown>) =>
 
 /**
  * One layout for every project's Tasklist (the same columns, widths, row height, wrapping and alignment whatever
- * the project): Task | Assigned Person | Status | Deadline | Allocation | Comments | Priority. Deadline is the task's
+ * the project): Task | Assigned Person | Status | Start Date | Deadline | Allocation | Comments | Priority. Start Date
+ * is the task's assigned-on day, shown as in Responsibilities (read-only there too). Deadline is the task's
  * one stored deadline (the same value as Responsibilities' Deadline column): everyone sees it; only the project's PM,
  * its Department Head or an Admin set or change it (the database checks that again, migration 37).
  */
-const WIDTHS = [420, 230, 130, 130, 124, 230, 120];
+const WIDTHS = [420, 230, 130, 110, 130, 124, 230, 120];
 /**
  * Every body row has the height of a task row of the reference project (002 R1 measurements: 41px), and the
  * Task cell has the same three slots in every row — number, name, category + icon — so names, categories and
@@ -41,11 +42,11 @@ const WIDTHS = [420, 230, 130, 130, 124, 230, 120];
 const ROW = "h-[41px]";
 const NO_SLOT = "w-8 shrink-0 pt-1 text-right text-[13px] font-semibold text-ink-soft";
 const ICON_SLOT = "flex w-4 shrink-0 justify-center pt-1";
-const HEAD = ["Task", "Assigned Person", "Status", "Deadline", "Allocation", "Comments", "Priority"];
+const HEAD = ["Task", "Assigned Person", "Status", "Start Date", "Deadline", "Allocation", "Comments", "Priority"];
 const COLS = HEAD.length;
 /** The Excel file adds a Category column after Task. */
-const EXPORT_HEAD = ["Task", "Category", "Assigned Person", "Status", "Deadline", "Allocation", "Comments", "Priority"];
-const EXPORT_WIDTHS = [420, 110, 230, 130, 110, 110, 230, 120];
+const EXPORT_HEAD = ["Task", "Category", "Assigned Person", "Status", "Start Date", "Deadline", "Allocation", "Comments", "Priority"];
+const EXPORT_WIDTHS = [420, 110, 230, 130, 110, 110, 110, 230, 120];
 
 function Chip({ person, onRemove, owner }: { person: Person; onRemove?: () => void; owner?: boolean }) {
   const [bg, fg] = personTone(person.id);
@@ -309,20 +310,20 @@ export function Tasklist({ projectId, projectName, data, people, owners, meId, c
       const heads: number[] = [];
       for (const r of rows) {
         if (r.kind === "add-subtask") continue;
-        if (r.kind === "heading") { heads.push(out.length); out.push([r.label, null, null, null, null, null, null, null]); continue; }
+        if (r.kind === "heading") { heads.push(out.length); out.push([r.label, null, null, null, null, null, null, null, null]); continue; }
         if (r.kind === "row") {
           const x = r.row;
-          out.push([x.title || "-", categoryLabel(x.category), people_(x.id).map((p) => p.name).join(", "), tasklistStatus(x.status), "-", "-", x.comment || "-", x.priority]);
+          out.push([x.title || "-", categoryLabel(x.category), people_(x.id).map((p) => p.name).join(", "), tasklistStatus(x.status), "-", "-", "-", x.comment || "-", x.priority]);
           continue;
         }
         const t = r.task;
         if (r.level === 0) heads.push(out.length);
         const names = [t.assignee_name ?? "", ...people_(t.id).map((p) => p.name)].filter(Boolean).join(", ");
-        out.push([`${r.level ? "    " : ""}${r.no}. ${t.title}`, categoryLabel(categoryOf(t.id)), names, tasklistStatus(t.status), sheetDay(t.due) || "-", allocationText(t.share), commentOf(t.id) || "-", t.priority]);
+        out.push([`${r.level ? "    " : ""}${r.no}. ${t.title}`, categoryLabel(categoryOf(t.id)), names, tasklistStatus(t.status), sheetDay(t.start) || "-", sheetDay(t.due) || "-", allocationText(t.share), commentOf(t.id) || "-", t.priority]);
       }
       await downloadXlsx(`${projectName.replace(/[^\w-]+/g, "-")}-tasklist`, [{
         name: "Tasklist", title: projectName,
-        columns: EXPORT_HEAD.map((header, i) => ({ header, width: EXPORT_WIDTHS[i], kind: i === 3 ? "status" : i === 7 ? "priority" : "text", align: i === 1 || i === 3 || i === 4 || i === 5 || i === 7 ? "center" : "left" })),
+        columns: EXPORT_HEAD.map((header, i) => ({ header, width: EXPORT_WIDTHS[i], kind: i === 3 ? "status" : i === 8 ? "priority" : "text", align: i === 1 || i === 3 || i === 4 || i === 5 || i === 6 || i === 8 ? "center" : "left" })),
         rows: out, headerFill: "#34483c",
         rowStyle: (i) => (heads.includes(i) ? { fill: "#dfe8e0", color: "#26332b", bold: true } : undefined),
       }]);
@@ -364,7 +365,7 @@ export function Tasklist({ projectId, projectName, data, people, owners, meId, c
         </div>
       </div>
       <div className="max-h-[calc(100vh-13rem)] overflow-auto rounded-lg border border-line bg-panel" onKeyDownCapture={onSheetKeyDownCapture}>
-        <table className="w-full min-w-[1384px] table-fixed border-collapse text-sm" data-testid="tasklist" data-sheet="tasklist">
+        <table className="w-full min-w-[1494px] table-fixed border-collapse text-sm" data-testid="tasklist" data-sheet="tasklist">
           <colgroup>{WIDTHS.map((w, i) => <col key={i} style={{ width: w }} />)}</colgroup>
           <thead className="sticky top-0 z-10">
             <tr className="bg-steel text-white">{HEAD.map((h) => <th key={h} className="border border-steel-dark px-2.5 py-2 text-center font-semibold">{h}</th>)}</tr>
@@ -449,6 +450,8 @@ function TaskLine({ no, level, task: t, projectId, people, extra, comment, categ
         {canEdit ? <StatusSelect value={t.status} label={`Status of ${t.title}`} onChange={(v) => void patch({ status: v as Status })} />
           : <Pill tone={STATUS_TONE[t.status]}>{tasklistStatus(t.status)}</Pill>}
       </td>
+      {/* Start Date: the task's assigned-on day, the same value and format as Start Date in Responsibilities */}
+      <td className={`${cell} whitespace-nowrap text-center text-[13px] font-medium`} data-testid="tasklist-start">{sheetDay(t.start) || "-"}</td>
       {/* Deadline: the task's one stored deadline, the same value as Deadline in Responsibilities */}
       <td className={`${cell} text-center font-normal`} data-testid="tasklist-deadline">
         {canDeadline && !done ? (
@@ -581,7 +584,8 @@ function SheetLine({ row: x, projectId, people, extra, canEdit, save, cell, ops 
         {canEdit ? <StatusSelect value={x.status} label={`Status of ${label}`} onChange={(v) => void patch({ status: v as Status })} />
           : <Pill tone={STATUS_TONE[x.status]}>{tasklistStatus(x.status)}</Pill>}
       </td>
-      {/* an earlier row is a sheet line, not a task: it has no deadline and no allocation */}
+      {/* an earlier row is a sheet line, not a task: it has no start date, deadline or allocation */}
+      <td className={`${cell} text-center`} data-testid="tasklist-start"><span className="text-[13px] text-ink-faint">-</span></td>
       <td className={`${cell} text-center`} data-testid="tasklist-deadline"><span className="text-[13px] text-ink-faint">-</span></td>
       {/* an earlier row is a sheet line, not a task: it has no allocation */}
       <td className={`${cell} text-center`} data-testid="tasklist-allocation"><span className="text-[13px] text-ink-faint">-</span></td>

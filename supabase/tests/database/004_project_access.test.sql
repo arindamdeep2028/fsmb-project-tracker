@@ -6,7 +6,7 @@
 -- =============================================================================
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(24);
+select plan(25);
 
 create or replace function pg_temp.act_as(p_uid uuid) returns void language plpgsql as $$
 begin
@@ -86,9 +86,13 @@ select is((select status::text from public.tasks where title = 'Flash verificati
 select is((select count(*)::int from public.daily_reports where project_id = 'aaaaaaaa-0000-0000-0000-000000000003'
              and user_id = auth.uid() and issues = 'No board yet' and next_task_text = 'Run on hardware' and remarks = 'On track'), 1,
           'Issues, next task and remarks are stored on the day''s row');
-select throws_ok($$select public.save_daily_report(jsonb_build_object('project_id', 'aaaaaaaa-0000-0000-0000-000000000003', 'update_text', 'x',
-                    'items', jsonb_build_array(jsonb_build_object('task_id', 'bbbbbbbb-0000-0000-0000-000000000301'))))$$,
-          '42501', null, 'A colleague''s task cannot be the main task of my daily update');
+-- migration 38: any assigned task of the project can be listed, whoever reports; the task itself moves only for its
+-- owner or a manager, so a colleague's entry leaves the task's status and progress as they are
+select lives_ok($$select public.save_daily_report(jsonb_build_object('project_id', 'aaaaaaaa-0000-0000-0000-000000000003', 'update_text', 'x',
+                    'items', jsonb_build_array(jsonb_build_object('task_id', 'bbbbbbbb-0000-0000-0000-000000000301', 'status_after', 'Blocked', 'progress_after', 99))))$$,
+          'A colleague''s assigned task can be listed in my daily update (migration 38)');
+select is((select status::text <> 'Blocked' and progress_pct <> 99 from public.tasks where id = 'bbbbbbbb-0000-0000-0000-000000000301'), true,
+          '...but my entry does not change the colleague''s task');
 
 -------------------------------------------------------------------------- a colleague in the same project
 select pg_temp.act_as('11111111-0000-0000-0000-000000000017');

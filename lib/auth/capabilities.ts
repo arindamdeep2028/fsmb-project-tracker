@@ -41,11 +41,19 @@ export function canExportCsv(s: Session): boolean {
   return s.isAdmin || s.headedDepartmentIds.length > 0 || s.pmProjectIds.length > 0;
 }
 /**
- * Daily report lists: an Admin, Department Head or Project Manager reads newest date first; an Engineer reads
- * oldest first, from Day 1.
+ * Daily report lists: every role reads the latest report date first. The session stays a parameter so every list
+ * keeps asking the same place.
  */
 export function reportOrder(s: Session): "asc" | "desc" {
-  return canExportCsv(s) || s.profile.role !== "engineer" ? "desc" : "asc";
+  void s;
+  return "desc";
+}
+/**
+ * The project Daily Reports sheet's default window (no From chosen): an Engineer's starts at Day 1, as before;
+ * an Admin, Department Head or Project Manager starts with the last two weeks.
+ */
+export function reportsFromDayOne(s: Session): boolean {
+  return !canExportCsv(s) && s.profile.role === "engineer";
 }
 
 const FORWARD: Record<TaskStatus, TaskStatus[]> = {

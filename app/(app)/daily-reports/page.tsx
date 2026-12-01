@@ -67,7 +67,7 @@ async function PersonReports({ user, from, to, newestFirst }: { user: string; fr
   const supabase = await createClient();
   let q = supabase.from("daily_reports")
     .select("id, report_date, update_text, locked, project:projects(code, name), daily_report_items(count)")
-    .eq("user_id", user).order("report_date", { ascending: !newestFirst }).limit(200);
+    .eq("user_id", user).order("report_date", { ascending: !newestFirst }).order("submitted_at", { ascending: !newestFirst }).limit(200);
   if (from) q = q.gte("report_date", from);
   if (to) q = q.lte("report_date", to);
   const [{ data: rows }, { data: person }] = await Promise.all([q, supabase.from("profiles").select("full_name").eq("id", user).maybeSingle()]);

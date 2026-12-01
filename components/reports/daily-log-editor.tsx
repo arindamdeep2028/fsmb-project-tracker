@@ -143,7 +143,8 @@ export function DailyLogEditor({ projectId, rows, today, start, meId, isAdmin, c
   }
 
   const editor = (d: Draft) => {
-    const mine = tasks.filter((t) => t.assigned_to === d.userId && (!t.done || t.id === d.priorTaskId));
+    // every assigned task of the project (the list is built that way), whoever the row is for (migration 38)
+    const mine = tasks.filter((t) => !t.done || t.id === d.priorTaskId);
     const task = mine.find((t) => t.id === d.taskId);
     const set = (patch: Partial<Draft>) => setDraft({ ...d, ...patch });
     const box = "w-full rounded-md border border-line bg-panel px-1.5 py-1 text-xs text-ink";
@@ -211,7 +212,8 @@ export function DailyLogEditor({ projectId, rows, today, start, meId, isAdmin, c
               {task.is_leaf ? (
                 <label className="mt-1 flex items-center gap-1 text-xs text-ink-soft">%
                   <input type="number" min={0} max={100} step={5} aria-label="Progress %" className="h-7 w-14 rounded border border-line bg-panel px-1 text-right text-sm"
-                    value={d.progress} onChange={(e) => set({ progress: e.target.value })} />
+                    value={d.progress} onChange={(e) => set({ progress: e.target.value })}
+                    disabled={!task.choices.length} title={!task.choices.length ? "Only the task's owner or a manager changes it" : undefined} />
                 </label>
               ) : null}
             </>

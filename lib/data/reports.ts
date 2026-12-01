@@ -69,9 +69,15 @@ export async function getReport(id: string) {
   return { report, items: items.data ?? [], attachments: attachments.map((a) => ({ ...a, url: urls[a.storage_path] ?? null })) };
 }
 
+/** A task with at least one assigned person: its primary owner (tasks.assigned_to) or an extra one (task_assignees). */
+function hasAssignee(t: { assigned_to: string | null; task_assignees: { user_id: string }[] | null }) {
+  return Boolean(t.assigned_to) || (t.task_assignees?.length ?? 0) > 0;
+}
+
 /**
- * What the daily update form needs: member projects, the project's start (for "Day N"), my open tasks and
- * subtasks in the chosen project (each with its parent for the Main Task label) and today's update if any.
+ * What the daily update form needs: member projects, the project's start (for "Day N"), the open tasks and
+ * subtasks of the chosen project that have at least one assigned person (owner or extra assignee; whoever reports,
+ * migration 38), each with its parent for the Main Task label, and today's update if any.
  * A task today's update already lists is included even once it is Completed, so its entry stays in the form.
  */
 export async function getReportFormData(userId: string, projectId?: string, opts: { date?: string; allProjects?: boolean; viewerId?: string } = {}) {
@@ -87,21 +93,24 @@ export async function getReportFormData(userId: string, projectId?: string, opts
   const project = projects.find((p) => p.id === projectId) ?? projects[0];
   if (!project) return { projects, project: null, tasks: [], mainTasks: [], existing: null };
   const [tasks, existing, leafRows, mains] = await Promise.all([
-    supabase.from("tasks").select("id, project_id, code, title, parent_id, status, progress_pct, assigned_to, created_by, contribution_locked")
-      .eq("project_id", project.id).eq("assigned_to", userId).eq("archived", false).order("code"),
+    // every task and subtask of this project (one row each, however many people are assigned); filtered below to
+    // those with an assigned person
+    supabase.from("tasks").select("id, project_id, code, title, parent_id, status, progress_pct, assigned_to, created_by, contribution_locked, task_assignees(user_id)")
+      .eq("project_id", project.id).eq("archived", false).order("code"),
     supabase.from("daily_reports").select("*, daily_report_items(*, parent:tasks!daily_report_items_parent_task_id_fkey(code, title)), daily_report_attachments(*)")
       .eq("user_id", userId).eq("project_id", project.id).eq("report_date", opts.date ?? dhakaToday()).maybeSingle(),
     supabase.from("task_rollup").select("task_id, is_leaf, calculated_progress").eq("project_id", project.id),
     // every open main task of the project (the same records as Responsibilities and the Tasklist): a new subtask can
     // be typed under any of them (migration 37)
-    supabase.from("tasks").select("id, code, title, status").eq("project_id", project.id).is("parent_id", null).eq("archived", false)
+    supabase.from("tasks").select("id, code, title, status, assigned_to, task_assignees(user_id)").eq("project_id", project.id).is("parent_id", null).eq("archived", false)
       .neq("status", "Completed").order("code"),
   ]);
   const leaf = new Map((leafRows.data ?? []).map((r) => [r.task_id, r.is_leaf]));
   // a task's progress as Responsibilities shows it: its own for a leaf, the weighted roll-up of its subtasks otherwise
   const calc = new Map((leafRows.data ?? []).map((r) => [r.task_id, r.calculated_progress]));
   const listed = new Set((existing.data?.daily_report_items ?? []).map((i) => i.task_id));
-  const mine = (tasks.data ?? []).filter((t) => t.status !== "Completed" || listed.has(t.id));
+  const mine = (tasks.data ?? []).filter((t) => hasAssignee(t) && (t.status !== "Completed" || listed.has(t.id)))
+    .map(({ task_assignees: _a, ...t }) => t);
   const parentIds = [...new Set(mine.map((t) => t.parent_id).filter((x): x is string => Boolean(x)))];
   const { data: parents } = parentIds.length
     ? await supabase.from("tasks").select("id, code, title").in("id", parentIds)
@@ -116,7 +125,8 @@ export async function getReportFormData(userId: string, projectId?: string, opts
         parent: p ? { ...p, calculated_progress: calc.get(p.id) ?? null } : null,
       };
     }),
-    mainTasks: (mains.data ?? []).map((m) => ({ ...m, calculated_progress: calc.get(m.id) ?? null })),
+    mainTasks: (mains.data ?? []).filter(hasAssignee)
+      .map((m) => ({ id: m.id, code: m.code, title: m.title, status: m.status, calculated_progress: calc.get(m.id) ?? null })),
     existing: existing.data ?? null,
   };
 }

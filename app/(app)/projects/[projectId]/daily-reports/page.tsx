@@ -3,7 +3,7 @@ import { projectDailyLog, projectRemarks, projectStart } from "@/lib/data/report
 import { getMembers } from "@/lib/data/projects";
 import { getSettings } from "@/lib/data/admin";
 import { createClient } from "@/lib/supabase/server";
-import { reportOrder, reportStatuses } from "@/lib/auth/capabilities";
+import { reportOrder, reportsFromDayOne, reportStatuses } from "@/lib/auth/capabilities";
 import { DailyLogEditor, type RowTask } from "@/components/reports/daily-log-editor";
 import { DailyLogExcel } from "@/components/reports/daily-log-excel";
 import { letterOf, taskLabel } from "@/lib/sheet";
@@ -29,13 +29,13 @@ export default async function ProjectReportsPage({ params, searchParams }: {
   let to = sp.to && ISO.test(sp.to) ? sp.to : today;
   const order = reportOrder(s);
   const start = projectStart(project);
-  let from = sp.from && ISO.test(sp.from) ? sp.from : order === "asc" && start <= today ? start : daysAgo(13);
+  let from = sp.from && ISO.test(sp.from) ? sp.from : reportsFromDayOne(s) && start <= today ? start : daysAgo(13);
   if (from > to) [from, to] = [to, from];
   if ((Date.parse(to) - Date.parse(from)) / 864e5 > 92) from = new Date(Date.parse(to) - 92 * 864e5).toISOString().slice(0, 10);
   const supabase = await createClient();
   const [members, settings, tasks, leafRows] = await Promise.all([
     getMembers(projectId, true), getSettings(),
-    supabase.from("tasks").select("id, project_id, code, title, parent_id, status, progress_pct, assigned_to, created_by, contribution_locked")
+    supabase.from("tasks").select("id, project_id, code, title, parent_id, status, progress_pct, assigned_to, created_by, contribution_locked, task_assignees(user_id)")
       .eq("project_id", projectId).eq("archived", false).order("code"),
     supabase.from("task_rollup").select("task_id, is_leaf").eq("project_id", projectId),
   ]);
@@ -54,10 +54,11 @@ export default async function ProjectReportsPage({ params, searchParams }: {
   const all = tasks.data ?? [];
   const byId = new Map(all.map((t) => [t.id, t]));
   const leaf = new Map((leafRows.data ?? []).map((r) => [r.task_id, r.is_leaf]));
-  // open tasks, plus a task a shown row already lists (it stays in the row's editor once Completed)
+  // open tasks with at least one assigned person (owner or extra assignee; whoever the row is for, migration 38),
+  // plus a task a shown row already lists (it stays in the row's editor once Completed)
   const listed = new Set(rows.map((r) => r.edit?.taskId).filter(Boolean));
   const rowTasks: RowTask[] = all
-    .filter((t) => (t.status !== "Completed" || listed.has(t.id)) && people.some((p) => p.id === t.assigned_to))
+    .filter((t) => (t.status !== "Completed" || listed.has(t.id)) && (Boolean(t.assigned_to) || (t.task_assignees?.length ?? 0) > 0))
     .map((t) => {
       const parent = t.parent_id ? byId.get(t.parent_id) : undefined;
       const isLeaf = leaf.get(t.id) ?? true;

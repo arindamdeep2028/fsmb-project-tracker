@@ -19,7 +19,7 @@ export default async function ProjectOverview({ params }: { params: Promise<{ pr
     s.memberProjectIds.includes(projectId) ? supabase.rpc("my_contribution", { p_project: projectId }) : Promise.resolve({ data: null }),
   ]);
   const c = mine.data?.[0];
-  // the latest six reports: newest first for managers, oldest first for an engineer
+  // the latest six reports, newest first (every role)
   const recent = reportOrder(s) === "asc" ? feed.slice(0, 6).reverse() : feed.slice(0, 6);
   return (
     <div className="space-y-6">

@@ -88,8 +88,8 @@ select is(pg_temp.report_text('11111111-0000-0000-0000-000000000016', 'aaaaaaaa-
           'Filled in by Admin', 'and the existing report is unchanged');
 select throws_ok($$select public.save_daily_row(jsonb_build_object('user_id', '11111111-0000-0000-0000-000000000012', 'project_id', 'aaaaaaaa-0000-0000-0000-000000000002',
                     'report_date', app.dhaka_today() - 1, 'update_text', 'Half saved?',
-                    'item', jsonb_build_object('task_id', 'bbbbbbbb-0000-0000-0000-000000000202')))$$,
-          '42501', null, 'A task entry that is refused (the task belongs to someone else) fails the whole row');
+                    'item', jsonb_build_object('task_id', 'bbbbbbbb-0000-0000-0000-000000000301')))$$,
+          '23514', null, 'A task entry that is refused (a task of another project) fails the whole row');
 select is(pg_temp.reports('11111111-0000-0000-0000-000000000012', 'aaaaaaaa-0000-0000-0000-000000000002', app.dhaka_today() - 1), 0,
           'ATOMIC: no report is left behind without its entry');
 select lives_ok($$select public.save_daily_row(jsonb_build_object(

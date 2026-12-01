@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DAILY_HEAD, DAILY_WIDTHS, dailyExcelLine, dayGroups, remarksFor, remarksForDay, rowDateChoice, sheetStatus, type DailyRow, type DayRemark } from "@/lib/sheet";
-import { reportOrder } from "@/lib/auth/capabilities";
+import { reportOrder, reportsFromDayOne } from "@/lib/auth/capabilities";
 import { overdueReports, overdueWindowStart, type OverdueInput } from "@/lib/overdue";
 import { dailyRowInput } from "@/lib/validation";
 import type { Session } from "@/lib/auth/session";
@@ -82,8 +82,12 @@ describe("daily report order by role", () => {
     expect(reportOrder(session("pm", { pmProjectIds: ["p1"] }))).toBe("desc");
     expect(reportOrder(session("pm"))).toBe("desc");
   });
-  it("an Engineer reads oldest first, from Day 1", () => {
-    expect(reportOrder(session("engineer", { memberProjectIds: ["p1"] }))).toBe("asc");
+  it("an Engineer also reads newest first; their sheet still starts at Day 1 by default", () => {
+    expect(reportOrder(session("engineer", { memberProjectIds: ["p1"] }))).toBe("desc");
+    expect(reportsFromDayOne(session("engineer", { memberProjectIds: ["p1"] }))).toBe(true);
+    expect(reportsFromDayOne(session("admin"))).toBe(false);
+    expect(reportsFromDayOne(session("pm", { pmProjectIds: ["p1"] }))).toBe(false);
+    expect(reportsFromDayOne(session("dept_head", { headedDepartmentIds: ["d1"] }))).toBe(false);
   });
 });
 

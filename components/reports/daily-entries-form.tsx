@@ -292,7 +292,9 @@ export function DailyEntriesForm(p: Props) {
             const kept = typed ? 0 : p.savedFiles.filter((f) => f.taskId === (isOther ? null : e.taskId) && (isOther || e.taskId)).length;
             const title = e.lockedLabel ?? (isOther ? "Other work (no task)" : typed ? `New: ${typedLabel(e, group?.label)}` : o ? optionLabel(o) : group?.label ?? "");
             const status = o?.done ? "Completed" : e.status;
-            const leafOpen = typed || Boolean(o && o.is_leaf && !o.done);
+            // a task only its owner or a manager may move (migration 38): the entry is saved, its status and completion stay as they are
+            const fixed = Boolean(o && !o.done && !o.choices.length);
+            const leafOpen = typed || Boolean(o && o.is_leaf && !o.done && !fixed);
             const statuses = typed ? NEW_TASK_STATUSES : o ? [o.status, ...o.choices.filter((s) => s !== o.status)] : [];
             return (
               <li key={e.key} id={`entry-${e.key}`} data-testid="entry-card" onPaste={(ev) => {
@@ -329,7 +331,7 @@ export function DailyEntriesForm(p: Props) {
                         onChange={(ev) => pickTop(e, ev.target.value)}>
                         {e.locked === "unavailable" ? <option value="locked">{e.lockedLabel}</option> : null}
                         <option value="">{groups.length ? "Choose the task" : "No task yet: type a new one"}</option>
-                        {mineCount ? <optgroup label="My tasks">{groups.slice(0, mineCount).map((g) => <option key={g.id} value={g.id}>{g.label}</option>)}</optgroup> : null}
+                        {mineCount ? <optgroup label="Assigned tasks">{groups.slice(0, mineCount).map((g) => <option key={g.id} value={g.id}>{g.label}</option>)}</optgroup> : null}
                         {groups.length > mineCount ? <optgroup label="Other tasks of this project (add my subtask)">{groups.slice(mineCount).map((g) => <option key={g.id} value={g.id}>{g.label}</option>)}</optgroup> : null}
                         <option value={NEW}>+ Type a new task…</option>
                         {otherUsed(e) && !isOther ? null : <option value={OTHER}>Other work (no task)</option>}
@@ -396,8 +398,8 @@ export function DailyEntriesForm(p: Props) {
                       <span className="flex items-center gap-1.5">
                         <input type="number" min={0} max={100} step={5} aria-label={`Completion % of entry ${n + 1}`} data-testid="entry-progress"
                           className={cn(field, "w-full text-right", bad(err.progress))}
-                          value={leafOpen ? (status === "Completed" ? "100" : e.progress) : o?.done ? "100" : o && !o.is_leaf ? String(group?.progress ?? "") : ""}
-                          disabled={off || !leafOpen || status === "Completed"} title={o && !o.is_leaf ? "Calculated from its subtasks" : undefined}
+                          value={leafOpen ? (status === "Completed" ? "100" : e.progress) : o?.done ? "100" : o && !o.is_leaf ? String(group?.progress ?? "") : fixed ? e.progress : ""}
+                          disabled={off || !leafOpen || status === "Completed"} title={o && !o.is_leaf ? "Calculated from its subtasks" : fixed ? "Only the task's owner or a manager changes it" : undefined}
                           onChange={(ev) => update(e.key, { progress: ev.target.value })} />
                         <span className="text-sm text-ink-soft">%</span>
                       </span>

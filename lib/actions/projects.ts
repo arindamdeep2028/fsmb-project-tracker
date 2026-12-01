@@ -3,22 +3,87 @@ import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { type ActionResult, fail } from "@/lib/errors";
 import { firstIssue, projectInput, projectStatusInput, projectUpdateInput, type ProjectInput } from "@/lib/validation";
-import { projectStatusLabel } from "@/lib/project-status";
+import { z } from "zod";
+import { projectStatusLabel, sortDepartments } from "@/lib/project-status";
 import type { Enums, TablesInsert, TablesUpdate } from "@/types/database";
 
 const refresh = () => revalidatePath("/", "layout");
 
-export async function createProject(input: ProjectInput): Promise<ActionResult<{ id: string }>> {
+const classification = z.object({
+  departments: z.array(z.enum(["Software", "Embedded", "Optical", "Mechanical"])).min(1, "Choose at least one department"),
+  categories: z.array(z.string().uuid()).max(50),
+});
+export type ProjectClassification = z.input<typeof classification>;
+
+/**
+ * A new project with its departments and categories (migration 39). The first department also goes into
+ * projects.category (the insert trigger records it as the first department); the full sets are then saved by
+ * public.set_project_classification, which applies the same rule as before: Admin or the department's head.
+ */
+export async function createProject(input: ProjectInput, cls?: ProjectClassification): Promise<ActionResult<{ id: string }>> {
   const p = projectInput.safeParse(input);
   if (!p.success) return { ok: false, message: firstIssue(p.error) };
+  const c = cls ? classification.safeParse(cls) : null;
+  if (c && !c.success) return { ok: false, message: firstIssue(c.error) };
+  const depts = c?.success ? sortDepartments(c.data.departments) : [];
   const supabase = await createClient();
   // The id is made here and the row is not read back: the read-back is checked against the projects read policy,
   // which can't see the new row inside the same statement for a Department Head, and refused the whole insert.
   const id = crypto.randomUUID();
-  const { error } = await supabase.from("projects").insert({ ...p.data, id } as TablesInsert<"projects">);
+  const { error } = await supabase.from("projects").insert({ ...p.data, ...(depts.length ? { category: depts[0] } : {}), id } as TablesInsert<"projects">);
   if (error) return fail(error);
+  if (c?.success) {
+    const r = await supabase.rpc("set_project_classification", { p_project: id, p_departments: depts, p_categories: c.data.categories });
+    if (r.error) {
+      refresh();
+      return { ok: false, message: `Project ${p.data.code} was created, but its departments and categories were not saved: ${fail(r.error).message} Open Edit project to set them.` };
+    }
+  }
   refresh();
   return { ok: true, message: `Project ${p.data.code} created`, data: { id } };
+}
+
+/** Replaces a project's departments and categories (migration 39; Admin or the head of its department). */
+export async function setProjectClassification(projectId: string, cls: ProjectClassification): Promise<ActionResult> {
+  const c = classification.safeParse(cls);
+  if (!c.success) return { ok: false, message: firstIssue(c.error) };
+  const supabase = await createClient();
+  const { error } = await supabase.rpc("set_project_classification", {
+    p_project: projectId, p_departments: sortDepartments(c.data.departments), p_categories: c.data.categories,
+  });
+  if (error) return fail(error);
+  refresh();
+  return { ok: true, message: "Departments and categories saved" };
+}
+
+const categoryName = z.string().trim().min(1, "Type the category name").max(80, "80 characters at most");
+
+/** Admin: a new project category (RLS: admins only; names unique ignoring case). */
+export async function createProjectCategory(name: string): Promise<ActionResult> {
+  const n = categoryName.safeParse(name);
+  if (!n.success) return { ok: false, message: firstIssue(n.error) };
+  const supabase = await createClient();
+  const { error } = await supabase.from("project_categories").insert({ name: n.data });
+  if (error) return error.code === "23505" ? { ok: false, message: "A category with that name already exists." } : fail(error);
+  refresh();
+  return { ok: true, message: `Category "${n.data}" created` };
+}
+
+/** Admin: rename a category or switch it on / off. Assignments are kept either way (no delete). */
+export async function updateProjectCategory(id: string, patch: { name?: string; active?: boolean }): Promise<ActionResult> {
+  const upd: { name?: string; active?: boolean } = {};
+  if (patch.name !== undefined) {
+    const n = categoryName.safeParse(patch.name);
+    if (!n.success) return { ok: false, message: firstIssue(n.error) };
+    upd.name = n.data;
+  }
+  if (patch.active !== undefined) upd.active = patch.active;
+  const supabase = await createClient();
+  const { error, count } = await supabase.from("project_categories").update(upd, { count: "exact" }).eq("id", id);
+  if (error) return error.code === "23505" ? { ok: false, message: "A category with that name already exists." } : fail(error);
+  if (!count) return { ok: false, message: "You don't have permission to do that." };
+  refresh();
+  return { ok: true, message: patch.active === undefined ? "Category renamed" : patch.active ? "Category activated" : "Category deactivated" };
 }
 
 /** PMs may change details only; code, department, lead PM and archive need a Department Head or Admin (trigger). */

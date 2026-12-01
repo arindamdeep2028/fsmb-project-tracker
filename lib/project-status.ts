@@ -14,6 +14,19 @@ export function parseCategory(v: string | null | undefined): ProjectCategory | u
   return PROJECT_CATEGORIES.find((c) => c.toLowerCase() === (v ?? "").toLowerCase());
 }
 
+/**
+ * Migration 39: the Projects module's four departments are the values of the project_category enum above; a
+ * project has one or more (public.project_departments). Not the organisational departments (public.departments),
+ * which decide Department Head access. Business categories (Production, R&D, …) live in public.project_categories.
+ */
+export type ProjectDepartment = ProjectCategory;
+export const PROJECT_DEPARTMENTS: ProjectDepartment[] = ["Software", "Embedded", "Mechanical", "Optical"];
+export const parseProjectDepartment = parseCategory;
+/** Keeps a project's departments in the fixed display order. */
+export function sortDepartments(ds: ProjectDepartment[]): ProjectDepartment[] {
+  return PROJECT_DEPARTMENTS.filter((d) => ds.includes(d));
+}
+
 /** Status filter keys used in the Projects page URL (?status=running). */
 export type LifecycleKey = "running" | "halted" | "completed";
 export const LIFECYCLE: { key: LifecycleKey; label: string; status: ProjectStatus }[] = [

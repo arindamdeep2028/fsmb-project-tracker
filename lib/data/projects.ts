@@ -21,6 +21,33 @@ export const listProjects = cache(async () => {
   return (projects.data ?? []).map((p) => ({ ...p, metrics: completion.get(p.id) ?? null }));
 });
 
+export type ProjectCategoryRow = { id: string; name: string; active: boolean; sort_order: number };
+
+/** Every project category (active and inactive), in display order (migration 39). */
+export const getProjectCategories = cache(async (): Promise<ProjectCategoryRow[]> => {
+  const supabase = await createClient();
+  const { data, error } = await supabase.from("project_categories").select("id, name, active, sort_order").order("sort_order").order("name");
+  if (error) throw error;
+  return data ?? [];
+});
+
+/** Departments (Software, Embedded, Mechanical, Optical) and category ids of the given projects (migration 39; RLS as projects). */
+export async function getProjectClassification(projectIds: string[]): Promise<Record<string, { departments: Enums<"project_category">[]; categoryIds: string[] }>> {
+  const out: Record<string, { departments: Enums<"project_category">[]; categoryIds: string[] }> = {};
+  if (!projectIds.length) return out;
+  const supabase = await createClient();
+  const [deps, cats] = await Promise.all([
+    supabase.from("project_departments").select("project_id, department").in("project_id", projectIds),
+    supabase.from("project_category_links").select("project_id, category_id").in("project_id", projectIds),
+  ]);
+  if (deps.error) throw deps.error;
+  if (cats.error) throw cats.error;
+  for (const id of projectIds) out[id] = { departments: [], categoryIds: [] };
+  for (const d of deps.data ?? []) out[d.project_id]?.departments.push(d.department);
+  for (const c of cats.data ?? []) out[c.project_id]?.categoryIds.push(c.category_id);
+  return out;
+}
+
 export type StatusHistoryRow = {
   id: number; project_id: string; kind: string; from_status: Enums<"project_status"> | null; to_status: Enums<"project_status">;
   changed_at: string; changed_by_name: string | null; reason: string | null;

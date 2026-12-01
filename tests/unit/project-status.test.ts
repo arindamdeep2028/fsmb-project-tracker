@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  lifecycleOf, nextStatuses, parseCategory, parseLifecycle, projectStatusLabel, projectStatusTone, transitionLabel,
+  PROJECT_DEPARTMENTS, lifecycleOf, nextStatuses, parseCategory, parseLifecycle, parseProjectDepartment, projectStatusLabel, projectStatusTone, sortDepartments, transitionLabel,
 } from "@/lib/project-status";
 import { projectInput, projectStatusInput, projectUpdateInput } from "@/lib/validation";
 
@@ -53,5 +53,20 @@ describe("project validation", () => {
     expect(projectStatusInput.safeParse({ projectId: id, status: "On hold", reason: "Waiting for parts" }).success).toBe(true);
     expect(projectStatusInput.safeParse({ projectId: id, status: "Cancelled" }).success).toBe(false);
     expect(projectStatusInput.safeParse({ projectId: id, status: "Active", reason: "x".repeat(1001) }).success).toBe(false);
+  });
+});
+
+describe("project departments (migration 39)", () => {
+  it("are the four Projects-module departments, in display order", () => {
+    expect(PROJECT_DEPARTMENTS).toEqual(["Software", "Embedded", "Mechanical", "Optical"]);
+  });
+  it("keep a project's departments in display order without duplicates", () => {
+    expect(sortDepartments(["Optical", "Software", "Optical"])).toEqual(["Software", "Optical"]);
+    expect(sortDepartments(["Mechanical", "Embedded"])).toEqual(["Embedded", "Mechanical"]);
+    expect(sortDepartments([])).toEqual([]);
+  });
+  it("read a department from a link, ignoring case", () => {
+    expect(parseProjectDepartment("embedded")).toBe("Embedded");
+    expect(parseProjectDepartment("Electrical")).toBeUndefined();
   });
 });

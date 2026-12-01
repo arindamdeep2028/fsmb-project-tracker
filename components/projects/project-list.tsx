@@ -26,7 +26,7 @@ export type StatusPill = { key: string; label: string; count: number; href: stri
 const dot = { running: "bg-life-running", halted: "bg-life-halted", closed: "bg-signal-neutral" } as const;
 const item = "flex cursor-pointer items-center gap-2.5 rounded px-3 py-2 outline-none data-[highlighted]:bg-steel-wash data-[disabled]:cursor-default data-[disabled]:text-ink-faint";
 
-type Open = { kind: "status"; project: ProjectRow; to: ProjectStatus } | { kind: "history"; project: ProjectRow } | null;
+export type Open = { kind: "status"; project: ProjectRow; to: ProjectStatus } | { kind: "history"; project: ProjectRow } | null;
 
 /** Projects of one category: status filters, search, table, Actions menu, status change and status history. */
 export function ProjectList({ rows, pills, history, emptyText }: {
@@ -89,7 +89,7 @@ export function ProjectList({ rows, pills, history, emptyText }: {
   );
 }
 
-function ActionsMenu({ project: p, onOpen }: { project: ProjectRow; onOpen: (o: Open) => void }) {
+export function ActionsMenu({ project: p, onOpen }: { project: ProjectRow; onOpen: (o: Open) => void }) {
   const next = nextStatuses(p.status);
   return (
     // modal={false}: the menu hands focus straight to the dialog it opens
@@ -135,7 +135,7 @@ function ProjectStatusDot({ status }: { status: ProjectStatus }) {
   return <span aria-hidden className={cn("size-2.5 shrink-0 rounded-full", c)} />;
 }
 
-function StatusDialog({ project: p, to, onDone }: { project: ProjectRow; to: ProjectStatus; onDone: () => void }) {
+export function StatusDialog({ project: p, to, onDone }: { project: ProjectRow; to: ProjectStatus; onDone: () => void }) {
   const router = useRouter();
   const toast = useToast();
   const [reason, setReason] = React.useState("");
@@ -166,7 +166,7 @@ function StatusDialog({ project: p, to, onDone }: { project: ProjectRow; to: Pro
   );
 }
 
-function HistoryDialog({ project: p, rows }: { project: ProjectRow; rows: StatusHistoryRow[] }) {
+export function HistoryDialog({ project: p, rows }: { project: ProjectRow; rows: StatusHistoryRow[] }) {
   return (
     <DialogContent title="Project Status History" className="max-w-3xl">
       <h3 className="mb-3 font-semibold"><span className="text-ink-soft">{p.code}</span> {p.name}</h3>

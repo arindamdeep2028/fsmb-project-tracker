@@ -978,6 +978,25 @@ export type Database = {
           }
         ]
       }
+      // migration 39: Projects-module departments and categories
+      project_departments: {
+        Row: { project_id: string; department: Database["public"]["Enums"]["project_category"]; added_at: string; added_by: string | null }
+        Insert: { project_id: string; department: Database["public"]["Enums"]["project_category"]; added_at?: string; added_by?: string | null }
+        Update: { project_id?: string; department?: Database["public"]["Enums"]["project_category"]; added_at?: string; added_by?: string | null }
+        Relationships: []
+      }
+      project_categories: {
+        Row: { id: string; name: string; active: boolean; sort_order: number; created_at: string; created_by: string | null; updated_at: string }
+        Insert: { id?: string; name: string; active?: boolean; sort_order?: number; created_at?: string; created_by?: string | null; updated_at?: string }
+        Update: { id?: string; name?: string; active?: boolean; sort_order?: number; created_at?: string; created_by?: string | null; updated_at?: string }
+        Relationships: []
+      }
+      project_category_links: {
+        Row: { project_id: string; category_id: string; added_at: string; added_by: string | null }
+        Insert: { project_id: string; category_id: string; added_at?: string; added_by?: string | null }
+        Update: { project_id?: string; category_id?: string; added_at?: string; added_by?: string | null }
+        Relationships: []
+      }
       scan_runs: {
         Row: {
           id: number
@@ -1932,6 +1951,7 @@ export type Database = {
       tasklist_update_task: { Args: { p_task: string; p: Json }; Returns: undefined }
       member_update_task: { Args: { p_task: string; p: Json }; Returns: undefined }
       tasklist_set_deadline: { Args: { p_task: string; p_day: string }; Returns: undefined }
+      set_project_classification: { Args: { p_project: string; p_departments: Database["public"]["Enums"]["project_category"][]; p_categories: string[] }; Returns: undefined }
       set_project_status: { Args: { p_project: string; p_status: Database["public"]["Enums"]["project_status"]; p_reason?: string | null }; Returns: undefined }
       set_task_deadline: { Args: { p_task: string; p_due: string }; Returns: Database["public"]["Tables"]["tasks"]["Row"] }
       set_task_end_date: { Args: { p_task: string; p_day: string }; Returns: Database["public"]["Tables"]["tasks"]["Row"] }

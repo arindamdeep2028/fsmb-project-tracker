@@ -2,10 +2,10 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { AlertCircle, Check, CornerDownRight, Download, ExternalLink, Loader2, Plus, Trash2, X } from "lucide-react";
+import { AlertCircle, Check, ChevronDown, CornerDownRight, Download, ExternalLink, Loader2, Plus, Trash2, X } from "lucide-react";
 import {
   addTaskAssignee, addTasklistRowAssignee, removeTaskAssignee, removeTasklistRow, removeTasklistRowAssignee,
-  saveTasklistCategory, saveTasklistComment, setTasklistDeadline, updateTasklistRow, updateTasklistTask,
+  saveTasklistCategory, saveTasklistComment, setTasklistDeadline, setTasklistOwner, updateTasklistRow, updateTasklistTask,
 } from "@/lib/actions/tasklist";
 import { createTask, setAllocation } from "@/lib/actions/tasks";
 import { STATUS_TONE, dhakaDateOf, sheetDay } from "@/lib/sheet";
@@ -17,6 +17,7 @@ import {
 } from "@/lib/tasklist";
 import { downloadXlsx } from "@/lib/xlsx";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { useToast } from "@/components/toast";
 import type { ActionResult } from "@/lib/errors";
 import type { TasklistRowPatch, TasklistTaskPatch } from "@/lib/validation";
@@ -133,16 +134,71 @@ function CategoryPill({ value }: { value: Category }) {
   return <span className="mt-0.5 w-[6.5rem] shrink-0 rounded px-1.5 py-0.5 text-center text-[11px] font-semibold" style={{ background: bg, color: fg }}>{categoryLabel(value)}</span>;
 }
 
-/** Assigned Person chips with add/remove. `owner`: a task's owner (from Responsibilities), shown first, not removable here. */
-function PeopleCell({ name, owner, extra, people, editable, onAdd, onRemove }: {
+/**
+ * Change a task's primary assignee (migration 40): any current member of the project. The extra assigned people stay;
+ * one chosen from them becomes the primary assignee instead (listed once). Optionally the previous primary assignee
+ * stays on as an extra assigned person (only while still a current member).
+ */
+function ChangeOwnerDialog({ taskName, owner, extra, people, onSave, onClose }: {
+  taskName: string; owner: Person; extra: Person[]; people: Person[];
+  onSave: (userId: string, keepPrevious: boolean) => void; onClose: () => void;
+}) {
+  const [to, setTo] = useState("");
+  const [keep, setKeep] = useState(false);
+  const choices = people.filter((p) => p.id !== owner.id);
+  const ownerIsMember = people.some((p) => p.id === owner.id);
+  return (
+    <DialogContent title="Change primary assignee" description={taskName}>
+      <form data-testid="owner-dialog" className="space-y-4" onSubmit={(e) => { e.preventDefault(); if (to) { onSave(to, keep && ownerIsMember); onClose(); } }}>
+        <p className="text-sm text-ink-soft">Now: <span className="font-semibold text-ink" data-testid="owner-now">{owner.name}</span></p>
+        <label className="block text-sm font-semibold text-ink">
+          New primary assignee
+          <select autoFocus value={to} onChange={(e) => setTo(e.target.value)} data-testid="owner-select" aria-label="New primary assignee"
+            className="mt-1 h-10 w-full rounded-lg border border-line bg-panel px-2 text-[15px] font-normal focus:border-steel focus:outline-none">
+            <option value="">Choose a project member…</option>
+            {choices.map((p) => <option key={p.id} value={p.id}>{p.name}{extra.some((x) => x.id === p.id) ? " (already assigned)" : ""}</option>)}
+          </select>
+        </label>
+        <label className={`flex items-start gap-2 text-sm ${ownerIsMember ? "text-ink" : "text-ink-faint"}`}>
+          <input type="checkbox" checked={keep && ownerIsMember} disabled={!ownerIsMember} onChange={(e) => setKeep(e.target.checked)}
+            data-testid="owner-keep" className="mt-0.5 size-4 accent-steel" />
+          <span>Keep {owner.name} as an additional assignee{ownerIsMember ? "" : " (no longer a member of this project)"}</span>
+        </label>
+        <p className="text-xs text-ink-soft">The other assigned people stay as they are. A task always has one primary assignee.</p>
+        <div className="flex justify-end gap-2">
+          <Button type="button" variant="secondary" onClick={onClose}>Cancel</Button>
+          <Button type="submit" disabled={!to} data-testid="owner-save">Change</Button>
+        </div>
+      </form>
+    </DialogContent>
+  );
+}
+
+/**
+ * Assigned Person chips with add/remove. `owner`: the task's primary assignee, shown first; it is never removed,
+ * only replaced (`onOwner`: the chip opens Change primary assignee).
+ */
+function PeopleCell({ name, owner, extra, people, editable, onAdd, onRemove, onOwner }: {
   name: string; owner?: Person; extra: Person[]; people: Person[]; editable: boolean;
-  onAdd: (userId: string) => void; onRemove: (userId: string) => void;
+  onAdd: (userId: string) => void; onRemove: (userId: string) => void; onOwner?: (userId: string, keepPrevious: boolean) => void;
 }) {
   const [adding, setAdding] = useState(false);
+  const [changing, setChanging] = useState(false);
   const candidates = people.filter((p) => p.id !== owner?.id && !extra.some((x) => x.id === p.id));
+  const [bg, fg] = owner ? personTone(owner.id) : ["", ""];
   return (
     <div className="flex flex-wrap items-center gap-1">
-      {owner ? <Chip person={owner} owner /> : null}
+      {owner && editable && onOwner ? (
+        <Dialog open={changing} onOpenChange={setChanging}>
+          <button type="button" onClick={() => setChanging(true)} data-testid="owner-chip" aria-label={`Change primary assignee of ${name} (now ${owner.name})`}
+            title={`${owner.name} (primary assignee): click to change`}
+            className="inline-flex max-w-full items-center gap-1 rounded-md px-2 py-0.5 text-xs font-semibold ring-steel hover:ring-1 focus-visible:ring-2"
+            style={{ background: bg, color: fg }}>
+            <span className="truncate">{owner.name}</span><ChevronDown size={12} aria-hidden className="shrink-0 opacity-75" />
+          </button>
+          {changing ? <ChangeOwnerDialog taskName={name} owner={owner} extra={extra} people={people} onSave={onOwner} onClose={() => setChanging(false)} /> : null}
+        </Dialog>
+      ) : owner ? <Chip person={owner} owner /> : null}
       {extra.map((p) => <Chip key={p.id} person={p} onRemove={editable ? () => onRemove(p.id) : undefined} />)}
       {!owner && !extra.length && !editable ? <span className="text-[13px] text-ink-faint">-</span> : null}
       {editable && candidates.length ? (adding ? (
@@ -297,7 +353,8 @@ export function Tasklist({ projectId, projectName, data, people, owners, meId, c
         comment: val(k + "comment", x.comment), phaseId: val(k + "phase", x.phaseId), category: val(k + "category", x.category) } }];
     }
     const t = r.task, k = `t:${t.id}:`;
-    return [{ ...r, task: { ...t, title: val(k + "title", t.title), status: val(k + "status", t.status), priority: val(k + "priority", t.priority) } }];
+    return [{ ...r, task: { ...t, title: val(k + "title", t.title), status: val(k + "status", t.status), priority: val(k + "priority", t.priority),
+      assigned_to: val(k + "assigned_to", t.assigned_to), assignee_name: val(k + "assignee_name", t.assignee_name) } }];
   });
   const commentOf = (id: string) => val(`c:${id}`, snap.comments[id] ?? "");
   const categoryOf = (id: string) => val<Category>(`g:${id}`, snap.categories[id] ?? "General");
@@ -339,6 +396,19 @@ export function Tasklist({ projectId, projectName, data, people, owners, meId, c
     },
     onRemove: (userId: string) => void save(() => remove(userId), { [`p:${id}`]: people_(id).filter((x) => x.id !== userId) }),
   });
+  /**
+   * A new primary assignee (migration 40), shown at once: the chosen person leaves the extra people (listed once),
+   * the previous primary assignee joins them when kept; the other extra people stay as they are.
+   */
+  const ownerOp = (t: TasklistTask) => (userId: string, keepPrevious: boolean) => {
+    const p = people.find((x) => x.id === userId);
+    if (!p || userId === t.assigned_to) return;
+    const extra = people_(t.id).filter((x) => x.id !== userId);
+    const prev: Person = { id: t.assigned_to, name: t.assignee_name ?? "" };
+    const shown = keepPrevious && !extra.some((x) => x.id === prev.id) ? [...extra, prev] : extra;
+    void save(() => setTasklistOwner({ task_id: t.id, user_id: userId, keep_previous: keepPrevious, project_id: projectId }),
+      { [`t:${t.id}:assigned_to`]: userId, [`t:${t.id}:assignee_name`]: p.name, [`p:${t.id}`]: shown });
+  };
 
   const cell = "border border-line px-2 py-1 align-middle";
   return (
@@ -397,8 +467,8 @@ export function Tasklist({ projectId, projectName, data, people, owners, meId, c
               return <TaskLine key={r.key} no={r.no} level={r.level} task={t} projectId={projectId} people={people} extra={people_(t.id)}
                 comment={commentOf(t.id)} category={categoryOf(t.id)} canEdit={canEdit} canDeadline={canDeadline} canAllocate={canEdit && (manages || !t.contribution_locked)}
                 save={save} onAllocation={(v) => saveAllocation(t.id, v)} cell={cell}
-                ops={peopleOps(t.id, (u) => addTaskAssignee({ task_id: t.id, user_id: u, project_id: projectId }),
-                  (u) => removeTaskAssignee({ task_id: t.id, user_id: u, project_id: projectId }))} />;
+                ops={{ ...peopleOps(t.id, (u) => addTaskAssignee({ task_id: t.id, user_id: u, project_id: projectId }),
+                  (u) => removeTaskAssignee({ task_id: t.id, user_id: u, project_id: projectId })), onOwner: ownerOp(t) }} />;
             })}
           </tbody>
         </table>
@@ -407,7 +477,7 @@ export function Tasklist({ projectId, projectName, data, people, owners, meId, c
   );
 }
 
-type PeopleOps = { onAdd: (userId: string) => void; onRemove: (userId: string) => void };
+type PeopleOps = { onAdd: (userId: string) => void; onRemove: (userId: string) => void; onOwner?: (userId: string, keepPrevious: boolean) => void };
 
 /**
  * A task of the project: a main task (parent row, bold) or a subtask (indented under it). Name, people, status,
@@ -444,7 +514,7 @@ function TaskLine({ no, level, task: t, projectId, people, extra, comment, categ
         </div>
       </td>
       <td className={`${cell} font-normal`}>
-        <PeopleCell name={t.title} owner={owner} extra={extra} people={people} editable={canEdit} onAdd={ops.onAdd} onRemove={ops.onRemove} />
+        <PeopleCell name={t.title} owner={owner} extra={extra} people={people} editable={canEdit} onAdd={ops.onAdd} onRemove={ops.onRemove} onOwner={ops.onOwner} />
       </td>
       <td className={`${cell} text-center font-normal`}>
         {canEdit ? <StatusSelect value={t.status} label={`Status of ${t.title}`} onChange={(v) => void patch({ status: v as Status })} />
@@ -578,7 +648,7 @@ function SheetLine({ row: x, projectId, people, extra, canEdit, save, cell, ops 
         </div>
       </td>
       <td className={cell}>
-        <PeopleCell name={label} extra={extra} people={people} editable={canEdit} onAdd={ops.onAdd} onRemove={ops.onRemove} />
+        <PeopleCell name={label} extra={extra} people={people} editable={canEdit} onAdd={ops.onAdd} onRemove={ops.onRemove} onOwner={ops.onOwner} />
       </td>
       <td className={`${cell} text-center`}>
         {canEdit ? <StatusSelect value={x.status} label={`Status of ${label}`} onChange={(v) => void patch({ status: v as Status })} />

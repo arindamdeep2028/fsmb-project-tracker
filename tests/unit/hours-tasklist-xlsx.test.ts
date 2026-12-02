@@ -6,7 +6,7 @@ import {
 } from "@/lib/tasklist";
 import { excelWidth, linesFor, rowHeight, toneFor } from "@/lib/xlsx";
 import {
-  dailyRowInput, remarkInput, reportInput, tasklistAddRows, tasklistRowPatch, tasklistTaskCategory, tasklistTaskPatch, workHours,
+  dailyRowInput, remarkInput, reportInput, tasklistAddRows, tasklistRowPatch, tasklistOwner, tasklistTaskCategory, tasklistTaskPatch, workHours,
 } from "@/lib/validation";
 
 describe("working hours", () => {
@@ -113,6 +113,14 @@ describe("Tasklist rows", () => {
     expect(tasklistRowPatch.safeParse({ category: "Important" }).success).toBe(false);
     expect(tasklistTaskCategory.safeParse({ task_id: P, category: "General" }).success).toBe(true);
     expect(tasklistTaskCategory.safeParse({ task_id: P, category: "Normal" }).success).toBe(false);
+  });
+  it("changes the primary assignee to one person, never to nobody (migration 40)", () => {
+    const P = "bbbbbbbb-0000-0000-0000-000000000103", U = "11111111-0000-0000-0000-000000000012";
+    expect(tasklistOwner.parse({ task_id: P, user_id: U })).toEqual({ task_id: P, user_id: U, keep_previous: false });
+    expect(tasklistOwner.parse({ task_id: P, user_id: U, keep_previous: true }).keep_previous).toBe(true);
+    expect(tasklistOwner.safeParse({ task_id: P, user_id: null }).success).toBe(false);
+    expect(tasklistOwner.safeParse({ task_id: P, user_id: "" }).success).toBe(false);
+    expect(tasklistOwner.safeParse({ task_id: P }).success).toBe(false);
   });
   it("gives each person the same chip colour every time", () => {
     expect(personTone("abc")).toEqual(personTone("abc"));

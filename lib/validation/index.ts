@@ -122,6 +122,8 @@ export type RemarkInput = z.input<typeof remarkInput>;
 /** Tasklist cells (migration 27). */
 export const tasklistComment = z.object({ task_id: id, body: z.string().max(500, "A comment can be 500 characters at most") });
 export const tasklistAssignee = z.object({ task_id: id, user_id: id });
+/** Tasklist: the task's new primary assignee (migration 40); keep_previous: the previous one stays as an extra person. */
+export const tasklistOwner = z.object({ task_id: id, user_id: id, keep_previous: z.boolean().default(false) });
 
 /** Tasklist rows and member edits (migration 28). */
 export const TASKLIST_MAX_ADD = 50;

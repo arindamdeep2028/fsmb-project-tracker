@@ -1951,6 +1951,7 @@ export type Database = {
       tasklist_update_task: { Args: { p_task: string; p: Json }; Returns: undefined }
       member_update_task: { Args: { p_task: string; p: Json }; Returns: undefined }
       tasklist_set_deadline: { Args: { p_task: string; p_day: string }; Returns: undefined }
+      tasklist_set_owner: { Args: { p_task: string; p_user: string; p_keep_previous?: boolean }; Returns: Json }
       set_project_classification: { Args: { p_project: string; p_departments: Database["public"]["Enums"]["project_category"][]; p_categories: string[] }; Returns: undefined }
       set_project_status: { Args: { p_project: string; p_status: Database["public"]["Enums"]["project_status"]; p_reason?: string | null }; Returns: undefined }
       set_task_deadline: { Args: { p_task: string; p_due: string }; Returns: Database["public"]["Tables"]["tasks"]["Row"] }

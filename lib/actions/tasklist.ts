@@ -5,7 +5,7 @@ import { type ActionResult, fail } from "@/lib/errors";
 import { getSession } from "@/lib/auth/session";
 import type { TablesUpdate } from "@/types/database";
 import {
-  firstIssue, tasklistAddRows, tasklistAssignee, tasklistComment, tasklistRowAssignee, tasklistRowPatch, tasklistTaskCategory, tasklistTaskPatch,
+  firstIssue, tasklistAddRows, tasklistAssignee, tasklistComment, tasklistOwner, tasklistRowAssignee, tasklistRowPatch, tasklistTaskCategory, tasklistTaskPatch,
   type TasklistRowPatch, type TasklistTaskPatch,
 } from "@/lib/validation";
 
@@ -53,6 +53,28 @@ export async function removeTaskAssignee(input: { task_id: string; user_id: stri
   if (!count) return { ok: false, message: "You don't have permission to do that." };
   refresh(input.project_id);
   return { ok: true, message: "Person removed", data: { at: savedAt() } };
+}
+
+/**
+ * The task's primary assignee, from the Tasklist (migration 40, tasklist_set_owner): every current member of the
+ * project and its managers, on any main task or subtask, to any current member. A task always has one; the extra
+ * assigned people stay (the new primary one leaves that list, so no one is listed twice); keep_previous: the
+ * previous primary assignee becomes an extra assigned person. History and the notification come from the task triggers.
+ */
+export async function setTasklistOwner(input: { task_id: string; user_id: string; keep_previous?: boolean; project_id?: string }): Promise<ActionResult<{ at: string; keptPrevious: boolean }>> {
+  const p = tasklistOwner.safeParse({ task_id: input.task_id, user_id: input.user_id, keep_previous: input.keep_previous });
+  if (!p.success) return { ok: false, message: firstIssue(p.error) };
+  if (!(await signedIn())) return { ok: false, message: "Sign in again to save." };
+  const supabase = await createClient();
+  const { data, error } = await supabase.rpc("tasklist_set_owner", { p_task: p.data.task_id, p_user: p.data.user_id, p_keep_previous: p.data.keep_previous });
+  if (error) {
+    // the database's own sentence for the rules met here (membership, archived project)
+    if (error.code === "42501" && /^Only members of this project/.test(error.message ?? "")) return { ok: false, message: error.message! };
+    return fail(error);
+  }
+  const r = (data ?? {}) as { changed?: boolean; kept_previous?: boolean };
+  refresh(input.project_id);
+  return { ok: true, message: r.changed === false ? "No change" : "Primary assignee changed", data: { at: savedAt(), keptPrevious: Boolean(r.kept_previous) } };
 }
 
 export async function saveTasklistComment(input: { task_id: string; body: string; project_id?: string }): Promise<ActionResult> {
